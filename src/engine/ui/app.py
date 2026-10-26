@@ -95,6 +95,7 @@ TABS = (
     ("insiders", "Insiders", True),
     ("technicals", "Technicals", True),  # M09 Part 2 (D-UI-35)
     ("valuation", "Valuation", True),  # M08 Part 1 (D-UI-36)
+    ("m03", "Leaders & curve", True),  # M03 Part 1 (D-UI-41)
     ("events", "Events and filings", True),
     ("news", "News", True),  # M02 part 7a
     ("search", "Search", True),
@@ -333,6 +334,15 @@ def create_app(settings: UiSettings) -> FastAPI:
             )
             ctx["m08"] = m08_views.company_view(engine, cik, ticker, datetime.now(UTC), p08,
                                                 m08_models.load_safe())  # fmt: skip
+        elif tab == "m03":  # M03 Part 1 (D-UI-41): computed live, no writes
+            from engine.leaders import curves as m03_curves
+            from engine.leaders import views as m03_views
+            from engine.ui.settings import ROOT as m03_root
+
+            ctx["m03"] = m03_views.company_view(
+                engine, cik, ticker, datetime.now(UTC).date(),
+                cf=m03_curves.load_safe(m03_root / "config" / "m03_curves.toml"),
+            )  # fmt: skip
         elif tab == "events":
             ctx["events"] = services.events(engine, cik)
             ctx["filings"] = services.filings(engine, cik)

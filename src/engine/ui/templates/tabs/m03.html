@@ -1,0 +1,98 @@
+{# M03 Part 1 (D-UI-41): built to the MVP brief's description; the owner reviews it at the live check. Computed on page load, nothing written, 0 requests. No review kinds: the open list is answered in config/m03_curves.toml (D-M03-2). #}
+{% set v = m03 %}
+<h2>Leaders &amp; curve (M03) — {{ v.ticker }}</h2>
+<p class="note">Where each mapped revenue curve sits on its S-curve (rule 4) and its R6 type (rule 5), computed here by the refresh's own functions from stored facts (fiscal years; 0 requests, nothing written). Curves are chosen in <code>{{ v.file_path }}</code> (owner-edited; the app never writes it). Every disclosed segment is shown below, mapped or not (D32). Research signals, not advice; a stage is never a sell signal (D16).</p>
+{% if v.file_error %}<p class="warnbox">Curve file rejected, no curve mapped: {{ v.file_error }}</p>{% endif %}
+
+<h2 style="margin-top:12px">Curves</h2>
+{% if not v.curves %}
+<p class="muted">No curve of {{ v.ticker }} is mapped. Pick a candidate below and add it to the curve file.</p>
+{% else %}
+<div style="overflow-x:auto">
+<table class="data">
+  <tr><th>Curve</th><th>Category</th><th>Source</th><th>Type (curve_type)</th><th>Stage (curve_stage)</th><th class="num">Growth</th><th>Basis</th><th>Why</th><th>Stored (MY)</th></tr>
+  {% for c in v.curves %}
+  <tr>
+    <td><b>{{ c.label }}</b></td>
+    <td>{{ c.category }}<br><span class="muted">theme {{ c.theme }}</span></td>
+    <td>{{ c.source }}</td>
+    <td title="{{ c.type_why }}">{{ c.type_text }}{% if c.share != '—' %} <span class="muted">({{ c.share }} of revenue)</span>{% endif %}<br><span class="muted">{{ c.type_why }}</span></td>
+    {% if c.error %}
+    <td colspan="4" class="warn">{{ c.error }}</td>
+    {% elif c.missing %}
+    <td class="muted">missing</td><td class="num">—</td><td>{{ c.basis }}</td><td class="muted">missing: {{ c.missing }}</td>
+    {% else %}
+    <td><b>{{ c.stage }}</b>{% if c.first_reading %} <span class="muted">(first reading)</span>{% endif %}</td>
+    <td class="num">{{ c.growth }}</td>
+    <td>{{ c.basis }}{% if c.captive %}<br><span class="warn">{{ c.captive }}</span>{% endif %}</td>
+    <td class="muted">{{ c.why }}{% for n in c.notes %}<br>{{ n }}{% endfor %}</td>
+    {% endif %}
+    <td class="muted" style="white-space:nowrap">{{ c.stored }}</td>
+  </tr>
+  {% if c.years %}
+  <tr><td></td><td colspan="8">
+    <table class="data">
+      <tr><th>Fiscal year</th>{% for y in c.years %}<th class="num">{{ y.label }}</th>{% endfor %}</tr>
+      <tr><td>Revenue ($M, {{ c.basis }})</td>{% for y in c.years %}<td class="num" title="{{ y.revenue.title }}">{{ y.revenue.text }}</td>{% endfor %}</tr>
+      <tr><td>Growth</td>{% for y in c.years %}<td class="num">{{ y.growth }}</td>{% endfor %}</tr>
+      <tr><td>Increment</td>{% for y in c.years %}<td class="num">{{ y.increment }}</td>{% endfor %}</tr>
+      <tr><td>Stage that year</td>{% for y in c.years %}<td class="num" title="{{ y.why }}">{{ y.stage }}{% if y.held %}<span class="muted"> (held)</span>{% endif %}</td>{% endfor %}</tr>
+    </table>
+  </td></tr>
+  {% endif %}
+  {% endfor %}
+</table>
+</div>
+<p class="note">Signals: <code>curve_type.&lt;label&gt;</code> (value = share of company revenue, info in every profile) and <code>curve_stage.&lt;label&gt;</code> (value = latest fiscal-year growth on the staged basis; MY ✓ at "medium until calibrated", D-M01-8; PT and ST info). Grade A (filings); an owner type with no filing input is B. Staged on external revenue where intersegment revenue is disclosed, else total ("external unknown"); a captive flag below 50%† external. Hover a stage for its reason, a value for its filing (recasts: first-filed value). {{ v.legend }} † starting values from tech examples (D32), calibrated at tuning.</p>
+{% endif %}
+
+{% if v.open or v.hints %}
+<h2 style="margin-top:16px">Open for the owner</h2>
+<ul>
+  {% for o in v.open %}<li>{{ o }}</li>{% endfor %}
+  {% for h in v.hints %}<li>{{ h }}</li>{% endfor %}
+</ul>
+<p class="note">Answered in the curve file (type, member, axis, acquisition_years) or by confirming the M04 stage on the M04 setup page; no review items (D-M03-2).</p>
+{% endif %}
+
+<h2 style="margin-top:16px">All disclosed segments (D32)</h2>
+{% if v.no_dims %}<p class="muted">{{ v.no_dims }}</p>{% endif %}
+{% if v.company %}
+<table class="data" style="margin-bottom:8px">
+  <tr><th>Company revenue ($M)</th>{% for l in v.company_labels %}<th class="num">{{ l }}</th>{% endfor %}<th class="num">Growth (latest)</th><th class="num">Increment</th><th>Mapped curve</th></tr>
+  <tr><td>company</td>{% for c in v.company.cells %}<td class="num" title="{{ c.title }}">{{ c.text }}</td>{% endfor %}<td class="num">{{ v.company.growth }}</td><td class="num">{{ v.company.increment }}</td><td>{{ v.company.mapped or '—' }}</td></tr>
+</table>
+{% endif %}
+{% for t in v.tables %}
+<h3>{{ t.title }} <span class="muted">(newest annual filing {{ t.latest }})</span></h3>
+<div style="overflow-x:auto">
+<table class="data">
+  <tr><th>Member</th>{% for l in t.labels %}<th class="num">{{ l }}</th>{% endfor %}<th class="num">Growth (latest)</th><th class="num">Increment</th><th class="num">Share of revenue</th><th>Mapped curve</th><th>Note</th></tr>
+  {% for r in t.rows %}
+  <tr>
+    <td>{{ r.name }}</td>
+    {% for c in r.cells %}<td class="num" title="{{ c.title }}">{{ c.text }}</td>{% endfor %}
+    <td class="num">{{ r.growth }}</td><td class="num">{{ r.increment }}</td><td class="num">{{ r.share }}</td>
+    <td>{{ r.mapped or '—' }}</td><td class="muted">{{ r.note }}</td>
+  </tr>
+  {% endfor %}
+</table>
+</div>
+{% for n in t.notes %}<p class="note">{{ n }}</p>{% endfor %}
+{% else %}
+{% if not v.no_dims %}<p class="muted">No segment or product revenue is stored for {{ v.ticker }}.</p>{% endif %}
+{% endfor %}
+<p class="note">$M, fiscal years; the latest filing wins for each year (recasts marked, first-filed value on hover); a changed segment set is a break and the series restarts, never merged (D-M04-42); a renamed member with agreeing values continues; shell periods are left out. Growth and increment are the latest fiscal year's; share is the latest year's revenue ÷ company revenue.</p>
+
+{% if v.candidates %}
+<h2 style="margin-top:16px">Unmapped candidates</h2>
+<table class="data">
+  <tr><th>Axis</th><th>Member</th><th>Latest</th><th class="num">Revenue</th><th class="num">Share</th><th class="num">Growth</th><th>Curve-file entry to copy</th></tr>
+  {% for c in v.candidates %}
+  <tr><td>{{ c.axis }}</td><td>{{ c.name }}</td><td>{{ c.year }}</td><td class="num">{{ c.revenue }}</td><td class="num">{{ c.share }}</td><td class="num">{{ c.growth }}</td><td><pre style="margin:0;font-size:11px">{{ c.snippet }}</pre></td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+<h2 style="margin-top:16px">Base rate (R14)</h2>
+<p class="warnbox">{{ v.r14 }}</p>

@@ -1,0 +1,69 @@
+# M03 curve map (D-M03-2, D-M03-9; docs/M03_LEADERS.md). Hand-edited by the owner; the
+# engine reads this file and never writes it. Each [[curve]] makes one curve with two
+# signals, curve_type.<label> and curve_stage.<label> (Part 2 adds leader_rank and
+# growth_runs). Every disclosed segment is shown on the "Leaders & curve" tab whether
+# mapped or not (D32): mapping only chooses which ones become curves.
+#
+# Fields:
+#   ticker / cik   the company (cik, 10 digits as text, wins; tickers can be recycled)
+#   member         a segment or product member as stored (prefix, case, a trailing "Member"
+#                  or "Segment" ignored: "AmazonWebServices" matches
+#                  amzn:AmazonWebServicesSegmentMember), or "company" for whole-company
+#                  revenue (the only choice for tracked names and peers, D-M03-1)
+#   label          lowercase letters, digits, _ ; unique; goes into the signal name
+#   category       the owner's category inside a theme (default: the theme; D-M03-3);
+#                  a segment in two categories = two entries with two labels
+#   theme          optional M02 theme key (config/themes.toml)
+#   type           optional owner type: "A", "B" or "n_a" (wins over rule 5, D-M03-5)
+#   axis           optional "segment" or "product" when a name is on both axes
+#   acquisition_years  optional, e.g. ["FY2024"]: marked, not staged (rule 4)
+#   note           optional
+# An unknown field, a bad label or type, or a label used twice rejects the whole file: the
+# tab and the refresh then map no curve and show the error.
+#
+# Starter entries: the sitting-3 brief's worked examples (docs/mvp/M03_MVP_BRIEF.md). The
+# member names are the expected XBRL names, not yet checked against the stored instances:
+# the tab lists every stored member, and a name that does not match reads
+# "missing: not disclosed as a fact: member … not among the stored members (…)".
+# MU's HBM sits inside CMBU and is not a fact (failure modes); no MU entry yet.
+
+[[curve]]
+ticker = "AMZN"
+cik = "0001018724"
+member = "AmazonWebServices"
+label = "aws"
+category = "cloud"
+theme = "ai_infrastructure"
+
+[[curve]]
+ticker = "GOOG"
+cik = "0001652044"
+member = "GoogleCloud"
+label = "google_cloud"
+category = "cloud"
+theme = "ai_infrastructure"
+
+[[curve]]
+ticker = "NVDA"
+cik = "0001045810"
+member = "DataCenter"
+label = "nvda_data_center"
+category = "ai_accelerators"
+theme = "ai_infrastructure"
+note = "if Data Center is not a stored member, map ComputeAndNetworking (a broader segment), labelled"
+
+[[curve]]
+ticker = "INTC"
+cik = "0000050863"
+member = "IntelFoundry"
+label = "intel_foundry"
+category = "foundry"
+theme = "foundry_onshoring"
+
+[[curve]]
+ticker = "INFQ"
+cik = "0002007825"
+member = "company"
+label = "infq"
+category = "quantum_computing"
+theme = "quantum"
