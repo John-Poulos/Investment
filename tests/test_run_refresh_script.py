@@ -155,5 +155,10 @@ def test_runs_page_names_the_steps_with_errors(script, monkeypatch):
     monkeypatch.setattr(run_refresh, "money_step", lambda *a: "\nMoney flow: error — X: y\n")
     script.run()
     script.run()
-    runs = runs_and_costs(script.engine, "2026-12-31T00:00:00+00:00")["runs"]
-    assert [r["steps_note"] for r in runs] == ["errors in: Money flow"] * 2
+    script.engine.execute(
+        "INSERT INTO refresh_day (day, status, processed_at) VALUES "
+        "('2026-12-29', 'processed', 'x'), ('2026-12-30', 'pending', 'x')"
+    )
+    rc = runs_and_costs(script.engine, "2026-12-31T15:00:00+00:00")
+    assert [r["steps_note"] for r in rc["runs"]] == ["errors in: Money flow"] * 2
+    assert str(rc["read_through"]) == "2026-12-29"

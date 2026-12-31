@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.calendars import federal_holiday, market_date
+from engine.index_days import LIST_STATE, TODO_STATE, known_through, read_through
 from engine.sec.client import SecClient, iso
 from engine.sec.documents import ingest_filing
 from engine.sec.events import build_events, events
@@ -50,7 +51,6 @@ from engine.themes import proposals, tiers
 
 DAILY_INDEX_URL = "https://www.sec.gov/Archives/edgar/daily-index/{year}/QTR{q}/master.{ymd}.idx"
 INDEX_COLUMNS = "CIK|Company Name|Form Type|Date Filed|"
-TODO_STATE = "refresh_todo:"  # refresh_state: a company's matched filings not finished yet
 RETRY_DAYS = 30  # a filing whose step keeps failing is given up after this many days
 # Forms that force a facts sync (SB.11): periodic forms incl. transition reports; a 6-K
 # forces one only when its filing row says it carries XBRL (`facts_due`).
@@ -239,6 +239,8 @@ class RunReport:
     written_off: list[str] = field(default_factory=list)  # no index after 30 days
     retrying: list[str] = field(default_factory=list)  # filings whose step failed, kept
     given_up: list[str] = field(default_factory=list)  # filings that failed for 30 days
+    read_through: str | None = None  # last index day read without a gap (D-SEC-36)
+    rechecked: list[str] = field(default_factory=list)  # past due: filing list asked directly
     steps: list[dict[str, str]] = field(default_factory=list)  # the passes after the SEC part
 
     def to_json(self) -> str:
@@ -584,6 +586,33 @@ def _read_day(
     report.days[key] = "processed"
 
 
+def _check_past_due(
+    client: SecClient, engine: sqlite3.Connection, report: RunReport, names: dict[str, str],
+    today: date, now: datetime,
+) -> None:  # fmt: skip
+    """A company whose report is past due while an index day before the due date is unread:
+    fetch its filing list (one request), which settles whether it filed (D-SEC-36)."""
+    for r in engine.execute(
+        "SELECT cik, min(due_date) AS due FROM filing_status WHERE filed IS NULL AND "
+        "due_date < ? GROUP BY cik ORDER BY cik",
+        (today.isoformat(),),
+    ).fetchall():
+        cik = r["cik"]
+        known = known_through(engine, cik, today)
+        if cik not in names or known is None or r["due"] <= known.isoformat():
+            continue
+        problems: list[str] = []
+        if _check(sync_filings(client, engine, cik, now, fresh=True), "filings", problems) is None:
+            report.rechecked.append(f"{names[cik]} (failed: {problems[0]})")
+            continue
+        engine.execute(
+            "INSERT INTO refresh_state (name, source_ref, fetched_at, detail) VALUES (?, "
+            "'refresh', ?, NULL) ON CONFLICT (name) DO UPDATE SET fetched_at = excluded.fetched_at",
+            (LIST_STATE + cik, iso(now)),
+        )
+        report.rechecked.append(names[cik])
+
+
 def run_refresh(
     client: SecClient,
     engine: sqlite3.Connection,
@@ -682,6 +711,7 @@ def run_refresh(
                 )
             _settle(engine, rep, report, now)
 
+        _check_past_due(client, engine, report, light | watch, today, now)
         report.m02 = {
             "still_track_queued": proposals.queue_still_track(engine, now),
             "overflow_moved": proposals.flush_overflow(engine, now),
@@ -690,8 +720,10 @@ def run_refresh(
             s == "pending" and d not in report.still_missing for d, s in report.days.items()
         )
         report.status = "partial" if failed else "ok"
+        _note_read_through(engine, report, now)
     except Throttled as exc:
         report.status, report.error = "partial", f"stopped by SEC throttle: {exc}"
+        _note_read_through(engine, report, now)
     except Exception as exc:  # recorded, then re-raised for the log
         report.status, report.error = "failed", f"{type(exc).__name__}: {exc}"
         finish_run(engine, report, now)
@@ -701,6 +733,20 @@ def run_refresh(
     else:
         finish_run(engine, report, now)
     return report
+
+
+def _note_read_through(engine: sqlite3.Connection, report: RunReport, now: datetime) -> None:
+    through = read_through(engine, market_date(now))
+    report.read_through = through.isoformat() if through else None
+
+
+def behind(report: RunReport) -> str:
+    """Why "nothing filed" cannot be said of this run; "" when every day due was read."""
+    if not report.error and all(
+        s != "pending" or d in report.still_missing for d, s in report.days.items()
+    ):
+        return ""
+    return f"SEC data is read only through {report.read_through or 'an unknown day'}"
 
 
 def store_progress(engine: sqlite3.Connection, report: RunReport) -> None:
@@ -741,6 +787,8 @@ def format_report(report: RunReport) -> str:
     if report.error:
         lines.append(f"ERROR: {report.error}")
     lines.append("index days: " + (", ".join(f"{d} {s}" for d, s in report.days.items()) or "none"))
+    if report.read_through:
+        lines.append(f"SEC data read without a gap through {report.read_through}")
     lines += [f"  index {d} pending: {why}" for d, why in report.day_notes.items()]
     if report.still_missing:
         lines.append("index still missing, re-asked on every run for 30 days (a later day is "
@@ -756,7 +804,9 @@ def format_report(report: RunReport) -> str:
         lines.append("unresolved tickers (kept on the watchlist):")
         lines += [f"  {t}: {why}" for t, why in report.unresolved.items()]
     if not report.companies:
-        lines.append("no watchlist company filed; nothing to update")
+        lines.append(f"no watchlist company in the index days read; {behind(report)}: later "
+                     "filings are unknown" if behind(report)
+                     else "no watchlist company filed; nothing to update")  # fmt: skip
     for c in report.companies:
         head = f"{c.ticker} {c.name or ''} (CIK {c.cik})" + (" — first run: backfilled" if
                                                             c.backfilled else "")  # fmt: skip
@@ -771,6 +821,9 @@ def format_report(report: RunReport) -> str:
         lines.append(f"  form 4 rows parsed: {c.insider_rows}; facts: {c.facts}; "
                      f"documents stored: {c.documents}")  # fmt: skip
         lines += [f"  FAILED {f}" for f in c.failures]
+    if report.rechecked:
+        lines += ["", "past due while index days are missing, filing list asked directly: "
+                  f"{', '.join(report.rechecked)}"]  # fmt: skip
     if report.retrying:
         lines += ["", f"retried on the next run after a failure: {'; '.join(report.retrying)}"]
     if report.given_up:

@@ -15,7 +15,12 @@
 - **Status:** `current` when every period that has ended is filed or not yet ended;
   `stale` when a period has ended unfiled but is not yet due (the carried CvD state is
   marked stale, D-M04-61); `overdue` once its due date passes unfiled (survival gate
-  incomplete and an exit warning, D-M04-61). Recomputed from the calendar on every run.
+  incomplete and an exit warning, D-M04-61). Recomputed from the calendar on every run,
+  on the US Eastern date. "Overdue" is said only when SEC data is known through the due
+  date (`index_days.known_through`); otherwise the row stays `stale` and its note reads
+  "unknown since <day>" (D-SEC-36).
+- **NT forms** are matched by kind and period end within 10 days: a 52/53-week filer may
+  state the calendar quarter end (D-SEC-37).
 - **Foreign annual filers** (20-F/40-F; 6-Ks are not required periodic reports): annual
   inputs are usable up to 16 months after the period end, then the gate is incomplete
   (D-M04-36); the limit is shown in the note.
@@ -25,9 +30,11 @@ from __future__ import annotations
 
 import calendar
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
+from engine.calendars import market_date
+from engine.index_days import known_through
 from engine.sec.client import iso
 from engine.sec.identity import normalize_cik, stored_category
 from engine.sec.xbrl_facts import get_series
@@ -44,6 +51,7 @@ DEADLINES = {
     "quarterly": {LARGE: 40, ACCEL: 40, NON: 45},
 }
 NT_EXTENSION = {"annual": 15, "quarterly": 5}
+NT_PERIOD_DAYS = 10  # an NT form's period end vs the expected one (52/53-week years)
 ENTRY_LARGE, ENTRY_ACCEL = 700e6, 75e6
 EXIT_LARGE, EXIT_ACCEL = 560e6, 60e6
 SRC_REVENUE = 100e6
@@ -65,6 +73,7 @@ class StatusRow:
     accession: str | None
     status: str  # current | stale | overdue
     note: str
+    withdrawn: list[str] = field(default_factory=list)  # later-dated status rows replaced
 
 
 def category_from_submissions(text: str | None) -> str | None:
@@ -257,9 +266,11 @@ def evaluate(
     *,
     live_category: str | None = None,
     years: int = 3,
+    known: str | None = None,
 ) -> list[StatusRow]:
     """Status rows known on `as_of`: filed reports of the last `years` years, then the
-    first period that has ended unfiled (stale or overdue), if any."""
+    first period that has ended unfiled (stale or overdue), if any. `known` = the day SEC
+    data is known through; a due date after it cannot be called overdue (D-SEC-36)."""
     norm = normalize_cik(cik) or cik
     reports = _reports(engine, norm, as_of)
     if not reports:
@@ -288,15 +299,17 @@ def evaluate(
         return None, "missing: no float or category; longest deadline"
 
     def nt_for(period_end: str, kind: str) -> sqlite3.Row | None:
+        end, found = _d(period_end), []
         for n in nts:
             if NT_FORMS[n["form"]] != kind:
                 continue
-            if n["report_date"] == period_end or (
-                not n["report_date"]
-                and 0 <= (_d(n["filed"]) - _d(period_end)).days <= (100 if kind == "annual" else 50)
-            ):
-                return n
-        return None
+            if n["report_date"]:
+                off = abs((_d(n["report_date"]) - end).days)
+                if off <= NT_PERIOD_DAYS:
+                    found.append((off, n["filed"], n))
+            elif 0 <= (_d(n["filed"]) - end).days <= (100 if kind == "annual" else 50):
+                found.append((0, n["filed"], n))
+        return min(found, key=lambda x: x[:2])[2] if found else None
 
     def row(period_end: str, form: str, filed: sqlite3.Row | None) -> StatusRow:
         kind = _kind(form)
@@ -317,9 +330,15 @@ def evaluate(
             status = "current"
         else:
             left = (due - _d(as_of)).days
-            status = "overdue" if left < 0 else "stale"
-            notes.insert(0, f"not filed; {-left} days past due" if left < 0
-                         else f"period ended, not filed; due in {left} days")  # fmt: skip
+            unread = left < 0 and known is not None and due.isoformat() > known
+            status = "overdue" if left < 0 and not unread else "stale"
+            if unread:
+                since_day = _d(known) + timedelta(days=1)
+                notes.insert(0, f"unknown since {since_day}: past due by the calendar, but SEC "
+                             f"data is read only through {known}")  # fmt: skip
+            else:
+                notes.insert(0, f"not filed; {-left} days past due" if left < 0
+                             else f"period ended, not filed; due in {left} days")  # fmt: skip
         return StatusRow(
             norm, period_end, form, cat, how, days, due.isoformat(),
             nt["accession"] if nt else None, filed["filed"] if filed else None,
@@ -355,8 +374,10 @@ def refresh_status(
     live = ent["category"] if ent and ent["category"] else None
     if live is None and corpus is not None:
         live, _ = stored_category(corpus, norm)
-    today = now.date().isoformat()
-    rows = evaluate(engine, norm, today, live_category=live)
+    day = market_date(now)
+    today, known = day.isoformat(), known_through(engine, norm, day)
+    rows = evaluate(engine, norm, today, live_category=live,
+                    known=known.isoformat() if known else None)  # fmt: skip
     rec = record_of(rows)
     engine.execute("BEGIN")
     try:
@@ -380,6 +401,17 @@ def refresh_status(
             as_of = {"current": rec.filed, "stale": rec.period_end, "overdue": rec.due_date}[
                 rec.status
             ] or today
+            # the status is recomputed from today's calendar, so a row dated later (an overdue
+            # row at a due date that an NT form or a newly read filing has since changed)
+            # would hide it from readers of the newest row
+            later = [r[0] for r in engine.execute(
+                "SELECT DISTINCT coalesce(value_text, 'missing') || ' ' || as_of FROM signal "
+                "WHERE cik = ? AND module_id = ? AND signal = 'filing_status' AND as_of > ? "
+                "ORDER BY 1", (norm, MODULE, as_of))]  # fmt: skip
+            if later:
+                engine.execute("DELETE FROM signal WHERE cik = ? AND module_id = ? AND signal = "
+                               "'filing_status' AND as_of > ?", (norm, MODULE, as_of))  # fmt: skip
+                rec.withdrawn = later
             method = (f"{rec.form} period {rec.period_end}, due {rec.due_date}; {rec.note}; "
                       f"category {rec.category or 'unknown'} ({rec.category_source})")  # fmt: skip
             if sources:

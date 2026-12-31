@@ -565,7 +565,7 @@ def m07_buy_alerts(engine) -> list[str]:
         return []
 
 
-def waiting_summary(engine) -> str | None:
+def waiting_summary(engine, report=None) -> str | None:
     """What waits for the owner after a run (D-M02-12): review items, downloads, overflow."""
     from engine.themes.proposals import overflow
 
@@ -576,9 +576,14 @@ def waiting_summary(engine) -> str | None:
     alerts = m04_event_alerts(engine)
     gate_alerts = m04_gate_alerts(engine)
     buys = m07_buy_alerts(engine)
-    if not (downloads or reviews or waiting or alerts or gate_alerts or buys):
+    from engine.refresh import behind
+
+    unread = behind(report) if report is not None else ""
+    if not (downloads or reviews or waiting or alerts or gate_alerts or buys or unread):
         return None
     parts = []
+    if unread:  # D-SEC-36: what follows may miss filings
+        parts.append(f"{unread}. Filings after that day are not in yet; the next run asks again.")
     if buys:  # M07 (M01 rule 6): every opportunistic / unclassified buy, uncapped
         parts.append("M07 insider buys (alerts):\n" + "\n".join(f"  {a}" for a in buys[:8])
                      + (f"\n  … {len(buys) - 8} more on the Insiders tab"
@@ -702,7 +707,7 @@ def _run(args, engine, folder):
     print(f"Report written to: {out}")
     corpus.close()
     # background runs tell the owner what waits — shown by main() after the lock is released
-    summary = waiting_summary(engine) if background else None
+    summary = waiting_summary(engine, report) if background else None
     return (0 if report.status == "ok" else 1), summary, prep
 
 

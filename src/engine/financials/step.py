@@ -352,6 +352,9 @@ def run_local_part(
                 if rec.status != "current":
                     alerts.append(f"  {ticker}: {rec.status} — {rec.form} period {rec.period_end}, "
                                   f"due {rec.due_date}; {rec.note}")  # fmt: skip
+                if rec.withdrawn:
+                    alerts.append(f"  {ticker}: earlier filing_status rows withdrawn (now "
+                                  f"{rec.status}): {', '.join(rec.withdrawn)}")  # fmt: skip
             engine.execute("BEGIN")
             try:
                 share_signals(engine, cik, ticker, now.date().isoformat())

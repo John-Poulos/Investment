@@ -16,7 +16,9 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from engine.calendars import market_date
 from engine.guidance.sources import source_label, stated_prefix
+from engine.index_days import read_through
 from engine.search.query import QueryError, phrase, search
 from engine.sec.xbrl_facts import CONCEPTS
 
@@ -719,6 +721,7 @@ def runs_and_costs(engine: sqlite3.Connection, now_iso: str) -> dict[str, Any]:
     ]
     return {
         "runs": runs,
+        "read_through": read_through(engine, market_date(now)),
         "scans": scans,
         "last_scan": last_scan,
         "llm_month": {
