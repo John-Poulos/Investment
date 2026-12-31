@@ -12,9 +12,13 @@ One run:
 4. Write a run report (also stored in refresh_run) listing new filings, notable
    events, insider transactions, failures and unresolved tickers.
 
-A daily index that is not found is a market holiday once it is older than a few
-days; until then the day stays pending and is retried. A throttle from SEC stops
-the run; days not finished stay pending, and every step is safe to repeat.
+A daily index that is not found is written off (`no_index`) at once on a US federal
+holiday; any other missing day stays pending and is asked again on every run for 30
+calendar days, then written off with a line in the report (D-SEC-33). Each day's status
+is stored as it is decided, together with the filings it matched: those wait in
+`refresh_state` (`refresh_todo:<cik>`) until their company was processed without a
+failure, so a run that stops loses nothing and a failed step is retried (D-SEC-34).
+A throttle from SEC stops the run; every step is safe to repeat.
 """
 
 from __future__ import annotations
@@ -27,8 +31,15 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
+from engine.calendars import federal_holiday, market_date
+from engine.index_days import (
+    LIST_STATE,
+    TODO_STATE,
+    known_through,
+    read_through,
+    up_to_date,
+)
 from engine.sec.client import SecClient, iso
 from engine.sec.documents import ingest_filing
 from engine.sec.events import build_events, events
@@ -45,10 +56,8 @@ from engine.sec.xbrl_facts import REFRESH_FORMS, XBRL_6K_FORMS, forces_facts, sy
 from engine.themes import proposals, tiers
 
 DAILY_INDEX_URL = "https://www.sec.gov/Archives/edgar/daily-index/{year}/QTR{q}/master.{ymd}.idx"
-INDEX_TTL_S = 86400
-# SEC's daily index is per US Eastern business day; dates must be Eastern, not UTC
-# (live 2026-10-07: a 21:32 ET run is already the next day in UTC).
-MARKET_TZ = ZoneInfo("America/New_York")
+INDEX_COLUMNS = "CIK|Company Name|Form Type|Date Filed|"
+RETRY_DAYS = 30  # a filing whose step keeps failing is given up after this many days
 # Forms that force a facts sync (SB.11): periodic forms incl. transition reports; a 6-K
 # forces one only when its filing row says it carries XBRL (`facts_due`).
 FACT_FORMS = set(REFRESH_FORMS)
@@ -82,7 +91,7 @@ class Config:
     latest_quarterly: bool = True
     document_forms: tuple[str, ...] = ("10-K", "10-K/A", "10-Q", "10-Q/A", "8-K", "8-K/A")
     recheck_days: int = 1
-    holiday_after_days: int = 3
+    missing_days: int = 30  # a missing index is asked again this many calendar days
 
 
 def load_config(path: Path) -> Config:
@@ -98,7 +107,7 @@ def load_config(path: Path) -> Config:
         latest_quarterly=bool(backfill.get("latest_quarterly", True)),
         document_forms=tuple(nightly.get("document_forms", Config.document_forms)),
         recheck_days=int(nightly.get("recheck_days", 1)),
-        holiday_after_days=int(nightly.get("holiday_after_days", 3)),
+        missing_days=int(nightly.get("missing_days", Config.missing_days)),
     )
 
 
@@ -122,10 +131,10 @@ def index_url(day: date) -> str:
 def parse_master_index(text: str) -> list[IndexEntry]:
     """Rows of a master.idx file: CIK|Company Name|Form Type|Date Filed|Filename."""
     lines = text.splitlines()
-    try:
-        start = next(i for i, line in enumerate(lines) if line.startswith("-----")) + 1
-    except StopIteration as exc:
-        raise ValueError("daily index has no header separator") from exc
+    head = next((i for i, x in enumerate(lines) if x.startswith(INDEX_COLUMNS)), None)
+    if head is None or not "".join(lines[head + 1 : head + 2]).startswith("-----"):
+        raise ValueError("not a daily index (no column header and separator)")
+    start = head + 2
     out = []
     for line in lines[start:]:
         parts = line.split("|")
@@ -142,11 +151,6 @@ def parse_master_index(text: str) -> list[IndexEntry]:
     return out
 
 
-def market_date(now: datetime) -> date:
-    """Today's date in US Eastern time (SEC's business day)."""
-    return now.astimezone(MARKET_TZ).date()
-
-
 def business_days(start: date, end: date) -> list[date]:
     days, d = [], start
     while d <= end:
@@ -156,9 +160,13 @@ def business_days(start: date, end: date) -> list[date]:
     return days
 
 
-def days_to_read(engine: sqlite3.Connection, today: date, recheck_days: int) -> list[date]:
+def days_to_read(
+    engine: sqlite3.Connection, today: date, recheck_days: int, missing_days: int = 30
+) -> list[date]:
     """Pending days, every business day after the last finished one up to yesterday,
-    and the last `recheck_days` finished business days again."""
+    the last `recheck_days` finished business days again, and within the last
+    `missing_days`: days written off without a federal holiday (the rule before D-SEC-33
+    did so after 3 days) and business days that have no row at all."""
     yesterday = today - timedelta(days=1)
     done = engine.execute(
         "SELECT max(day) FROM refresh_day WHERE status IN ('processed', 'no_index')"
@@ -167,12 +175,21 @@ def days_to_read(engine: sqlite3.Connection, today: date, recheck_days: int) -> 
         date.fromisoformat(r[0])
         for r in engine.execute("SELECT day FROM refresh_day WHERE status = 'pending'")
     ]
+    stored = dict(engine.execute("SELECT day, status FROM refresh_day").fetchall())
+    if stored:
+        first = max(date.fromisoformat(min(stored)), today - timedelta(days=missing_days))
+        pending += [
+            d
+            for d in business_days(first, yesterday)
+            if stored.get(d.isoformat(), "no_index") == "no_index" and not federal_holiday(d)
+        ]
     if done is None:
         recent = business_days(yesterday - timedelta(days=6), yesterday)[-1:]
         return sorted(set(recent) | set(pending))
     last = date.fromisoformat(done)
     new = business_days(last + timedelta(days=1), yesterday)
-    finished = business_days(last - timedelta(days=10), last)
+    # holidays have no index: re-reading one would skip the real day before it
+    finished = [d for d in business_days(last - timedelta(days=10), last) if not federal_holiday(d)]
     recheck = finished[-recheck_days:] if recheck_days else []
     return sorted(set(new) | set(pending) | set(recheck))
 
@@ -224,6 +241,14 @@ class RunReport:
     error: str | None = None
     tracked: dict[str, str] = field(default_factory=dict)  # ticker → cik (tracked tier)
     m02: dict[str, int] = field(default_factory=dict)  # still_track queued, overflow moved
+    day_notes: dict[str, str] = field(default_factory=dict)  # day → why it could not be read
+    still_missing: list[str] = field(default_factory=list)  # a later day is read; re-asked
+    written_off: list[str] = field(default_factory=list)  # no index after 30 days
+    retrying: list[str] = field(default_factory=list)  # filings whose step failed, kept
+    given_up: list[str] = field(default_factory=list)  # filings that failed for 30 days
+    read_through: str | None = None  # last index day read without a gap (D-SEC-36)
+    rechecked: list[str] = field(default_factory=list)  # past due: filing list asked directly
+    steps: list[dict[str, str]] = field(default_factory=list)  # the passes after the SEC part
 
     def to_json(self) -> str:
         return json.dumps(
@@ -232,6 +257,17 @@ class RunReport:
 
 
 def _start(engine: sqlite3.Connection, trigger: str, now: datetime) -> int:
+    """New `refresh_run` row. The caller holds the refresh lock, so a row still marked
+    running belongs to a process that ended without finishing: say so."""
+    for r in engine.execute("SELECT run_id, report FROM refresh_run WHERE status = 'running'"
+                            ).fetchall():  # fmt: skip
+        steps = json.loads(r["report"]).get("steps") if r["report"] else None
+        where = f"after {steps[-1]['step']}" if steps else (
+            "after the SEC part" if r["report"] else "in the SEC part")  # fmt: skip
+        engine.execute(
+            "UPDATE refresh_run SET status = 'failed', error = ? WHERE run_id = ?",
+            (f"interrupted: the process ended {where}", r["run_id"]),
+        )
     run_id = engine.execute(
         "INSERT INTO refresh_run (trigger, started_at, status) VALUES (?, ?, 'running')",
         (trigger, iso(now)),
@@ -251,6 +287,88 @@ def _mark_day(
         "processed_at = excluded.processed_at",
         (day.isoformat(), status, entries, matched, run_id, iso(now)),
     )
+
+
+# --- Matched filings not finished yet (D-SEC-34) ----------------------------------
+
+
+def _todo(engine: sqlite3.Connection, cik: str) -> list[dict[str, Any]]:
+    row = engine.execute(
+        "SELECT detail FROM refresh_state WHERE name = ?", (TODO_STATE + cik,)
+    ).fetchone()
+    return json.loads(row[0]) if row else []
+
+
+def _put_todo(
+    engine: sqlite3.Connection, cik: str, items: list[dict[str, Any]], now: datetime
+) -> None:
+    if not items:
+        engine.execute("DELETE FROM refresh_state WHERE name = ?", (TODO_STATE + cik,))
+        return
+    engine.execute(
+        "INSERT INTO refresh_state (name, source_ref, fetched_at, detail) VALUES (?, 'daily "
+        "index', ?, ?) ON CONFLICT (name) DO UPDATE SET fetched_at = excluded.fetched_at, "
+        "detail = excluded.detail",
+        (TODO_STATE + cik, iso(now), json.dumps(items)),
+    )
+
+
+def _finish_day(
+    engine: sqlite3.Connection, day: date, entries: int, hits: list[IndexEntry], run_id: int,
+    now: datetime,
+) -> None:  # fmt: skip
+    """Mark the day processed and queue its matched filings, in one transaction."""
+    by_cik: dict[str, list[IndexEntry]] = {}
+    for e in hits:
+        by_cik.setdefault(e.cik, []).append(e)
+    engine.execute("BEGIN")
+    try:
+        for cik, found in by_cik.items():
+            items = _todo(engine, cik)
+            have = {i["accession"] for i in items}
+            for e in found:
+                if e.accession not in have:
+                    have.add(e.accession)
+                    items.append({**e.__dict__, "failed_since": None})
+            _put_todo(engine, cik, items, now)
+        _mark_day(engine, day, "processed", entries, len(hits), run_id, now)
+        engine.execute("COMMIT")
+    except Exception:
+        engine.execute("ROLLBACK")
+        raise
+
+
+def _settle(
+    engine: sqlite3.Connection, rep: CompanyReport, report: RunReport, now: datetime
+) -> None:
+    """After a company's step: drop its queued filings, or keep them after a failure and
+    give them up, with a report line, once they have failed for `RETRY_DAYS` days."""
+    items = _todo(engine, rep.cik)
+    if not rep.failures:
+        _put_todo(engine, rep.cik, [], now)
+        return
+    today = market_date(now)
+    kept = []
+    for i in items:
+        i["failed_since"] = i["failed_since"] or today.isoformat()
+        name = f"{rep.ticker} {i['form']} {i['accession']} (failing since {i['failed_since']})"
+        if (today - date.fromisoformat(i["failed_since"])).days > RETRY_DAYS:
+            report.given_up.append(name)
+        else:
+            kept.append(i)
+            report.retrying.append(name)
+    _put_todo(engine, rep.cik, kept, now)
+
+
+def _not_listed(engine: sqlite3.Connection, entries: list[IndexEntry], forms: set[str]
+                ) -> list[str]:  # fmt: skip
+    """Filings of these forms that the daily index shows but SEC's submissions file does
+    not list yet: a failure, so they are retried instead of dropped."""
+    return [
+        f"documents {e.accession}: not in the filing index yet"
+        for e in entries
+        if e.form in forms and filing_by_accession(engine, e.accession) is None
+    ]
 
 
 def _backfilled(engine: sqlite3.Connection, cik: str) -> bool:
@@ -291,6 +409,7 @@ def _process_company(
         if ev.accession in new_acc:
             rep.notable_events.append(f"{ev.filed} {ev.form} {ev.item} {ev.severity}: {ev.title}")
 
+    fails += _not_listed(engine, entries, {"4", "4/A"} - set(config.document_forms))
     since = (market_date(now) - timedelta(days=365 * config.form4_years)).isoformat()
     ins = _check(sync_insiders(client, engine, cik, now, since=since), "form 4", fails)
     if ins is not None:
@@ -382,6 +501,7 @@ def _process_tracked(
         data = _check(facts, "facts", fails)
         if data is not None:
             rep.facts = "refreshed" if data.refreshed else "up to date"
+    fails += _not_listed(engine, entries, {"8-K", "8-K/A"})
     releases = earnings_releases(engine, cik)
     new_acc = {e.accession for e in entries}
     wanted = [f.accession for f in releases if f.accession in new_acc]
@@ -430,6 +550,75 @@ def _mark_managers_due(engine: sqlite3.Connection, entries: list[IndexEntry]) ->
             engine.execute("ROLLBACK")
 
 
+def _read_day(
+    client: SecClient, engine: sqlite3.Connection, report: RunReport, day: date, today: date,
+    ciks: set[str], config: Config, now: datetime,
+) -> None:  # fmt: skip
+    """Read one daily index and store the day's status at once (D-SEC-33). The reply is not
+    cached: a page that is not an index must not be served again (AUD-35)."""
+    key = day.isoformat()
+
+    def decide(status: str, note: str | None = None) -> None:
+        _mark_day(engine, day, status, None, None, report.run_id, now)
+        report.days[key] = status
+        if note:
+            report.day_notes[key] = note
+
+    res = client.get_text(index_url(day), ttl_s=0, missing_403=True)
+    if isinstance(res, NotFound) or (
+        isinstance(res, Failed) and res.status == 403 and not res.throttled
+    ):  # Archives answer 403 for an index not published yet
+        if federal_holiday(day):
+            decide("no_index")
+        elif (today - day).days > config.missing_days:
+            decide("no_index")
+            report.written_off.append(key)
+        else:
+            decide("pending")
+        return
+    problems: list[str] = []
+    text = _check(res, "not read", problems)
+    if text is None:
+        decide("pending", problems[0])
+        return
+    try:
+        entries = parse_master_index(text)
+    except ValueError as exc:
+        decide("pending", str(exc))
+        return
+    _mark_peers_due(engine, entries)
+    _mark_managers_due(engine, entries)
+    hits = [e for e in entries if e.cik in ciks]
+    _finish_day(engine, day, len(entries), hits, report.run_id, now)
+    report.days[key] = "processed"
+
+
+def _check_past_due(
+    client: SecClient, engine: sqlite3.Connection, report: RunReport, names: dict[str, str],
+    today: date, now: datetime,
+) -> None:  # fmt: skip
+    """A company whose report is past due while any index day up to yesterday is unread: fetch
+    its filing list (one request), which settles whether it filed, late or not (D-SEC-36)."""
+    for r in engine.execute(
+        "SELECT DISTINCT cik FROM filing_status WHERE filed IS NULL AND due_date < ? ORDER BY cik",
+        (today.isoformat(),),
+    ).fetchall():
+        cik = r["cik"]
+        known = known_through(engine, cik, today)
+        if cik not in names or known is None or up_to_date(known, today):
+            continue
+        problems: list[str] = []
+        if _check(sync_filings(client, engine, cik, now, fresh=True), "filings", problems) is None:
+            report.rechecked.append(f"{names[cik]} (failed: {problems[0]})")
+            continue
+        engine.execute(
+            "INSERT INTO refresh_state (name, source_ref, fetched_at, detail) VALUES (?, "
+            "'refresh', ?, NULL) ON CONFLICT (name) DO UPDATE SET fetched_at = excluded.fetched_at",
+            (LIST_STATE + cik, iso(now)),
+        )
+        report.rechecked.append(names[cik])
+
+
 def run_refresh(
     client: SecClient,
     engine: sqlite3.Connection,
@@ -438,7 +627,10 @@ def run_refresh(
     now: datetime,
     *,
     trigger: str = "manual",
+    steps_follow: bool = False,
 ) -> RunReport:
+    """The SEC part of a run. With `steps_follow` the stored row stays `running` until the
+    caller has done the later passes and calls `finish_run` (D-SEC-35)."""
     run_id = _start(engine, trigger, now)
     report = RunReport(run_id, trigger, iso(now))
     try:
@@ -476,30 +668,20 @@ def run_refresh(
                 report.tracked[m.ticker] = m.cik
 
         today = market_date(now)
-        days = days_to_read(engine, today, config.recheck_days)
-        recent = {d for d in days if (today - d).days <= config.recheck_days + 1}
-        matched: dict[str, list[IndexEntry]] = {}
-        day_status: dict[date, tuple[str, int | None, int | None]] = {}
-        for day in days:
-            res = client.get_text(index_url(day), ttl_s=INDEX_TTL_S, fresh=day in recent)
-            missing = isinstance(res, NotFound) or (
-                isinstance(res, Failed) and res.status == 403 and not res.throttled
-            )  # Archives answer 403 for an index not published yet
-            if missing:
-                old = (today - day).days > config.holiday_after_days
-                day_status[day] = ("no_index" if old else "pending", None, None)
-                continue
-            text = _check(res, f"daily index {day}", [])
-            if text is None:
-                day_status[day] = ("pending", None, None)
-                continue
-            entries = parse_master_index(text)
-            _mark_peers_due(engine, entries)
-            _mark_managers_due(engine, entries)
-            hits = [e for e in entries if e.cik in watch or e.cik in light]
-            for e in hits:
-                matched.setdefault(e.cik, []).append(e)
-            day_status[day] = ("processed", len(entries), len(hits))
+        for day in days_to_read(engine, today, config.recheck_days, config.missing_days):
+            _read_day(client, engine, report, day, today, set(watch) | set(light), config, now)
+        last_read = engine.execute(
+            "SELECT max(day) FROM refresh_day WHERE status = 'processed'"
+        ).fetchone()[0]
+        report.still_missing = [
+            d for d, s in report.days.items()
+            if s == "pending" and d not in report.day_notes and last_read and d < last_read
+        ]  # fmt: skip
+        matched = {
+            c: [IndexEntry(i["cik"], i["company"], i["form"], i["filed"], i["accession"])
+                for i in items]
+            for c in {*watch, *light} if (items := _todo(engine, c))
+        }  # fmt: skip
 
         todo = sorted(
             (set(matched) & set(watch)) | {c for c in watch if not _backfilled(engine, c)}
@@ -515,7 +697,7 @@ def run_refresh(
             ticker = light[cik] if is_light else watch[cik]
             rep = CompanyReport(ticker, cik, backfilled=first, tier=tier)
             report.companies.append(rep)
-            entries = list({e.accession: e for e in matched.get(cik, [])}.values())
+            entries = matched.get(cik, [])
             try:
                 if is_light:
                     _process_tracked(client, engine, corpus, config, rep, entries, now)
@@ -533,29 +715,55 @@ def run_refresh(
                     f"internal error: {type(exc).__name__}: {exc} "
                     f"({Path(where.filename).name}:{where.lineno})"
                 )
+            _settle(engine, rep, report, now)
 
+        _check_past_due(client, engine, report, light | watch, today, now)
         report.m02 = {
             "still_track_queued": proposals.queue_still_track(engine, now),
             "overflow_moved": proposals.flush_overflow(engine, now),
         }
-        for day, (status, n, m) in day_status.items():
-            _mark_day(engine, day, status, n, m, run_id, now)
-            report.days[day.isoformat()] = status
         failed = any(c.failures for c in report.companies) or any(
-            s == "pending" for s, _, _ in day_status.values()
+            s == "pending" and d not in report.still_missing for d, s in report.days.items()
         )
         report.status = "partial" if failed else "ok"
+        _note_read_through(engine, report, now)
     except Throttled as exc:
         report.status, report.error = "partial", f"stopped by SEC throttle: {exc}"
+        _note_read_through(engine, report, now)
     except Exception as exc:  # recorded, then re-raised for the log
         report.status, report.error = "failed", f"{type(exc).__name__}: {exc}"
-        _finish(engine, report, now)
+        finish_run(engine, report, now)
         raise
-    _finish(engine, report, now)
+    if steps_follow:
+        store_progress(engine, report)
+    else:
+        finish_run(engine, report, now)
     return report
 
 
-def _finish(engine: sqlite3.Connection, report: RunReport, now: datetime) -> None:
+def _note_read_through(engine: sqlite3.Connection, report: RunReport, now: datetime) -> None:
+    through = read_through(engine, market_date(now))
+    report.read_through = through.isoformat() if through else None
+
+
+def behind(report: RunReport) -> str:
+    """Why "nothing filed" cannot be said of this run; "" when every day due was read."""
+    if not report.error and all(
+        s != "pending" or d in report.still_missing for d, s in report.days.items()
+    ):
+        return ""
+    return f"SEC data is read only through {report.read_through or 'an unknown day'}"
+
+
+def store_progress(engine: sqlite3.Connection, report: RunReport) -> None:
+    """Store the report so far; the row stays `running`."""
+    engine.execute(
+        "UPDATE refresh_run SET days = ?, companies = ?, report = ? WHERE run_id = ?",
+        (json.dumps(report.days), len(report.companies), report.to_json(), report.run_id),
+    )
+
+
+def finish_run(engine: sqlite3.Connection, report: RunReport, now: datetime) -> None:
     report.finished_at = iso(max(now, datetime.now(now.tzinfo)) if now.tzinfo else now)
     engine.execute(
         "UPDATE refresh_run SET finished_at = ?, status = ?, days = ?, companies = ?, "
@@ -576,13 +784,24 @@ def last_success(engine: sqlite3.Connection) -> str | None:
 
 
 def format_report(report: RunReport) -> str:
+    done = (f"finished {report.finished_at}  status {report.status}" if report.finished_at
+            else f"status running (SEC part {report.status})")  # fmt: skip
     lines = [
         f"Nightly SEC refresh — run {report.run_id} ({report.trigger})",
-        f"started {report.started_at}  finished {report.finished_at}  status {report.status}",
+        f"started {report.started_at}  {done}",
     ]
     if report.error:
         lines.append(f"ERROR: {report.error}")
     lines.append("index days: " + (", ".join(f"{d} {s}" for d, s in report.days.items()) or "none"))
+    if report.read_through:
+        lines.append(f"SEC data read without a gap through {report.read_through}")
+    lines += [f"  index {d} pending: {why}" for d, why in report.day_notes.items()]
+    if report.still_missing:
+        lines.append("index still missing, re-asked on every run for 30 days (a later day is "
+                     f"read): {', '.join(report.still_missing)}")  # fmt: skip
+    if report.written_off:
+        lines.append("index written off, no file at SEC 30 days later and not a federal holiday: "
+                     f"{', '.join(report.written_off)}")  # fmt: skip
     if report.watchlist:
         lines.append("watchlist: " + "; ".join(f"{t} = {n}" for t, n in report.watchlist.items()))
     if report.tracked:
@@ -591,7 +810,11 @@ def format_report(report: RunReport) -> str:
         lines.append("unresolved tickers (kept on the watchlist):")
         lines += [f"  {t}: {why}" for t, why in report.unresolved.items()]
     if not report.companies:
-        lines.append("no watchlist company filed; nothing to update")
+        lines.append(f"no watchlist company in the index days read; {behind(report)}: later "
+                     "filings are unknown" if behind(report)
+                     else "no watchlist company filed on the index days read; nothing to update"
+                     if report.still_missing
+                     else "no watchlist company filed; nothing to update")  # fmt: skip
     for c in report.companies:
         head = f"{c.ticker} {c.name or ''} (CIK {c.cik})" + (" — first run: backfilled" if
                                                             c.backfilled else "")  # fmt: skip
@@ -606,6 +829,14 @@ def format_report(report: RunReport) -> str:
         lines.append(f"  form 4 rows parsed: {c.insider_rows}; facts: {c.facts}; "
                      f"documents stored: {c.documents}")  # fmt: skip
         lines += [f"  FAILED {f}" for f in c.failures]
+    if report.rechecked:
+        lines += ["", "past due while index days are missing, filing list asked directly: "
+                  f"{', '.join(report.rechecked)}"]  # fmt: skip
+    if report.retrying:
+        lines += ["", f"retried on the next run after a failure: {'; '.join(report.retrying)}"]
+    if report.given_up:
+        lines += ["", f"given up after {RETRY_DAYS} days of failures, may be incomplete: "
+                  f"{'; '.join(report.given_up)}"]  # fmt: skip
     if any(report.m02.values()):
         lines.append("")
         lines.append(

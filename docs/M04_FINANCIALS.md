@@ -57,7 +57,7 @@ Initial entries: MSTR `asset_treasury`, ETV `fund`, INFQ `spac_shell` for period
 ### Filing status
 - `filing_status` = current / stale / overdue (S1.6, S6.13).
 - **Due date** = period end + the deadline for the filer's status: 10-K 60/75/90 days, 10-Q 40/40/45, 20-F four months; an NT filing adds 15 (annual) or 5 (quarterly) days. Live status from submissions `category`. In backtests, status is derived from stored public float under Rule 12b-2, with exit thresholds applied only to an issuer already in the category (status carried year to year; Invitae is the regression case). The longest deadline is used only when float is missing (S1.6, D-M04-36).
-- **Overdue** → survival gate incomplete and an exit warning (D-M04-61).
+- **Overdue** → survival gate incomplete and an exit warning (D-M04-61). Said only when SEC data is known through the due date; else `stale`, "unknown since <day>" (D-SEC-36). NT forms match within 10 days of the period end (D-SEC-37).
 - **Stale** → once a period has ended unfiled, the carried CvD state is marked stale. The first tranche may use it; later tranches wait for the filing (D-M04-61).
 - **Input age:** older facts are labelled "as of <date>". Foreign annual filers use annual burn for up to 16 months, then the gate is incomplete (D-M04-36).
 - **Re-evaluated on every logon run:** overdue and stale come from the calendar (a due date passes with no filing), not from a new filing, so `filing_status`, the stale mark and the gate state are recomputed for every covered company on each run (local, 0 SEC requests; D-M04-61, D-M02-12; M04_BUILD_LOG.md "Logon-refresh constraints").

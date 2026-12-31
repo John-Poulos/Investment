@@ -1006,7 +1006,9 @@ def _legal(engine, g: Gate, as_of: str, calendar: bool) -> None:
     else:
         stale = [r for r in rows if r["status"] == "stale"]
         g.filing_status = (
-            (
+            f"stale: {stale[0]['form']} period {stale[0]['period_end']}, {stale[0]['note']}"
+            if stale and "unknown since" in (stale[0]["note"] or "")  # index unread, D-SEC-36
+            else (
                 "stale: " + f"{stale[0]['form']} period {stale[0]['period_end']} not "
                 f"yet due ({stale[0]['due_date']})"
             )
