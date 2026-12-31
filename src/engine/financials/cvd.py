@@ -930,14 +930,14 @@ def trough_row(engine, cik, as_of, bk: health.Book) -> Row:
     oi = fy_points(engine, bk.cik, "operating_income", as_of)
     ric = trends.roic_inputs(engine, bk.cik, as_of)
     years, gms, roics = [], [], []
-    for k, e in enumerate(bk.ends):
+    for e in bk.ends:
         r, g = bk.v("revenue", e), bk.gross(e)
         if r is None or g is None or not r:
             continue
         wd = bk_wd(engine, bk, e, as_of)
         years.append(e)
         gms.append((g + wd) / r * 100)
-        cell = trends.roic(ric, e, bk.ends[k - 1] if k else None, oi)
+        cell = trends.roic(ric, e, bk.prior(e), oi)
         roics.append(cell.value * 100 if cell.value is not None else None)
     if len(gms) < 3:
         row.why = "insufficient history: fewer than 3 fiscal years with gross margin"

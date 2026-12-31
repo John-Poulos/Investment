@@ -17,12 +17,14 @@ signal's method):
 - ROIC (S6.5) — NOPAT ÷ average invested capital; NOPAT = operating income × (1 − tax ÷
   pretax, bounded 0–35%), or operating income alone when pretax ≤ 0; invested capital =
   equity + long-term debt + current debt − cash − short-term investments; "not meaningful"
-  when invested capital ≤ 0. Display only here; consumed by D-M04-54 in Part 8a.
+  when invested capital ≤ 0. Short-term investments are read under every tag the survival
+  gate reads (D-M04-111). Display only here; consumed by D-M04-54 in Part 8a.
 
 Values come from `facts_as_of` (latest known version, periodic forms only). Missing stays
 missing with its reason (D-M04-9): only the debt and short-term-investment terms of
 invested capital may be absent, and the method then names them ("no fact: taken as none
-on the balance sheet").
+on the balance sheet"). A term tagged for other years only is none when the line ended or
+began, and missing when the company seems to have switched tags (D-M04-111).
 """
 
 from __future__ import annotations
@@ -32,7 +34,8 @@ import statistics
 from dataclasses import dataclass, field
 from datetime import date
 
-from engine.financials.capex import CapexView, at, fiscal_label, fy_points, near
+from engine.financials.capex import CapexView, at, fiscal_label, fy_points, near, year_before
+from engine.financials.gate import CASH_AND_STI, sti_concept
 from engine.sec.asof import AsOfPoint
 from engine.sec.identity import normalize_cik
 
@@ -140,8 +143,7 @@ def trends_view(
         return _pt(at(points, end))
 
     def prev_end(end: str, back: int = 1) -> str | None:
-        i = ends.index(end)
-        return ends[i - back] if i - back >= 0 else None
+        return year_before(ends, end, back)
 
     rows = {k: Row(k, lbl, u) for k, lbl, u in (
         ("rev_yoy", "Revenue YoY", "pct"),
@@ -236,22 +238,65 @@ _IC_TERMS = (
 def roic_inputs(engine: sqlite3.Connection, cik: str, as_of: str) -> dict[str, dict]:
     """Points read once per company: balance-sheet terms, pretax income and tax."""
     out = {name: fy_points(engine, cik, name, as_of, "I") for name, _, _ in _IC_TERMS}
+    # the gate's tags too (older `AvailableForSaleSecuritiesCurrent` and others; D-M04-111)
+    out["short_term_investments"] = fy_points(engine, cik, sti_concept(), as_of, "I")
+    out["cash_and_sti"] = fy_points(engine, cik, CASH_AND_STI, as_of, "I")
     out["pretax_income"] = fy_points(engine, cik, "pretax_income", as_of)
     out["income_tax"] = fy_points(engine, cik, "income_tax", as_of)
     return out
 
 
+def _years_from(points: dict[str, AsOfPoint], end: str, sign: int) -> AsOfPoint | None:
+    """The nearest point a whole number of fiscal years before (−1) or after (+1) `end`
+    (balance-sheet points also hold quarter ends, which prove nothing here)."""
+    d = date.fromisoformat(end)
+    found = []
+    for e, p in points.items():
+        gap = (date.fromisoformat(e) - d).days * sign
+        if gap >= 350 and abs(gap - round(gap / 365.25) * 365.25) <= 15:
+            found.append((gap, p))
+    return min(found, key=lambda f: f[0])[1] if found else None
+
+
+def _switched(inputs: dict[str, dict], name: str, end: str) -> str:
+    """Why an optional line without a fact at `end` cannot be read as "none on the balance
+    sheet", '' when it can (the D-M04-90 test on both sides):
+    - tagged for an earlier year: a line that ended is still stated, as the comparative, in
+      the next annual report; when no later report states it, the company changed tags;
+    - tagged for a later year: a new line is in that year's own report (the one that first
+      states its equity); known only from a later filing, that report used another tag."""
+    older = _years_from(inputs[name], end, -1)
+    if older is not None:
+        filed, day = date.fromisoformat(older.filed[:10]), date.fromisoformat(older.end)
+        if (filed - day).days < 350:
+            return f"tagged at {older.end} and in no later annual report"
+    newer = _years_from(inputs[name], end, 1)
+    if newer is not None:
+        own = at(inputs["equity"], newer.end)
+        if own is not None and own.first_accession != newer.first_accession:
+            return f"{newer.end} is not tagged in its own annual report"
+    return ""
+
+
 def invested_capital(inputs: dict[str, dict], end: str) -> tuple[float | None, str]:
-    total, absent = 0.0, []
+    total, absent, note = 0.0, [], ""
     for name, sign, required in _IC_TERMS:
         p = at(inputs[name], end)
+        if p is None and name == "short_term_investments":
+            both, cash = at(inputs["cash_and_sti"], end), at(inputs["cash"], end)
+            if both is not None and cash is not None:
+                total -= float(both.value) - float(cash.value)
+                note = "; ST investments = cash and short-term investments total − cash"
+                continue
         if p is None:
             if required:
                 return None, f"missing: {name} at {end}"
+            if why := _switched(inputs, name, end):
+                return None, f"missing: {name} at {end} (suspected tag switch: {why}; D-M04-111)"
             absent.append(name)
             continue
         total += sign * float(p.value)
-    how = "equity + LT debt + current debt − cash − ST investments"
+    how = "equity + LT debt + current debt − cash − ST investments" + note
     if absent:
         how += f"; no fact: {', '.join(absent)} (taken as none on the balance sheet)"
     return total, how
@@ -307,8 +352,7 @@ def roic_series(
     for i, end in enumerate(ends):
         if i < len(ends) - years:
             continue
-        out.append(RoicYear(fiscal_label(end), end, roic(inputs, end, ends[i - 1] if i else None,
-                                                         oi)))  # fmt: skip
+        out.append(RoicYear(fiscal_label(end), end, roic(inputs, end, year_before(ends, end), oi)))
     return out
 
 
@@ -348,6 +392,9 @@ def _signals(engine, cik, as_of, rows, labels, ends, rev, gp, cost, oi, capex_ye
     ttm_oi = fy_points(engine, cik, "operating_income", as_of, "TTM")
     t_end = max(ttm_rev) if ttm_rev else None
     t_prev = _prior(ttm_rev, t_end) if t_end else None
+    # quarters that stop before the newest fiscal year never outrank it (D-M04-112)
+    if t_end and t_end < last_end and not near(t_end, last_end):
+        t_prev = None
 
     def add(name: str, cell: Cell, method: str, as_of_: str, sources) -> None:
         if cell.value is not None:
@@ -391,8 +438,10 @@ def _signals(engine, cik, as_of, rows, labels, ends, rev, gp, cost, oi, capex_ye
 
     g3 = rows["gm"].cells
     three = ""
-    if len(labels) >= 4 and g3[labels[-1]].value is not None and g3[labels[-4]].value is not None:
-        three = f"3-yr change {g3[labels[-1]].value - g3[labels[-4]].value:+.1f} pp"
+    e3 = year_before(ends, last_end, 3)
+    base3 = g3[labels[ends.index(e3)]].value if e3 else None
+    if g3[last].value is not None and base3 is not None:
+        three = f"3-yr change {g3[last].value - base3:+.1f} pp"
     else:
         three = "3-yr change: missing"
     if t_end and t_prev is not None:
@@ -408,7 +457,7 @@ def _signals(engine, cik, as_of, rows, labels, ends, rev, gp, cost, oi, capex_ye
             ttm_rev[t_end].filed),))  # fmt: skip
     else:
         add("gm_trend_pp", rows["gm_trend_pp"].cells[last], f"{last} vs prior fiscal year "
-            f"(no TTM); {three}; {peer}", newest, srcs)  # fmt: skip
+            f"(no newer TTM); {three}; {peer}", newest, srcs)  # fmt: skip
 
     # opex_vs_sales
     if t_end and t_prev is not None:

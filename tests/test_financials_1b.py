@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.financials import capex, step, trends, views
+from engine.financials import capex, health, stage, step, trends, views
 from engine.guidance import record
 from engine.moneyflow import guided, instance
 from engine.sec.results import Ok
@@ -324,6 +324,149 @@ def test_roic_s65_definition(dbs):
     assert c.text.startswith("pretax ≤ 0: NOPAT = operating income") and round(c.value, 4) == round(
         100 / 355, 4
     )
+
+
+def roic_company(engine, cik, sti, *, years=(2022, 2023, 2024, 2025)):
+    """Equity 1,000, cash 100, operating income 300, no tax; `sti` = [(tag, year of the balance
+    sheet, year of the report that states it, value)]."""
+    entity(engine, cik, "Illustrative", "1231")
+
+    def put(tag, start, end, value, filed):
+        engine.execute(
+            "INSERT INTO fact (cik, taxonomy, tag, unit, period_start, period_end, value, "
+            "accession, form, filed) VALUES (?, 'us-gaap', ?, 'USD', ?, ?, ?, ?, '10-K', ?)",
+            (cik, tag, start, end, value, f"{cik}-{filed}", filed),
+        )
+
+    for y in years:
+        filed = f"{y + 1}-02-10"
+        span = (f"{y}-01-01", f"{y}-12-31")
+        for tag, v in (
+            ("RevenueFromContractWithCustomerExcludingAssessedTax", 1000),
+            ("OperatingIncomeLoss", 300),
+            (PRETAX, 300),
+            ("IncomeTaxExpenseBenefit", 0),
+        ):
+            put(tag, *span, v, filed)
+        for bs in (y - 1, y):  # each 10-K carries two balance sheets
+            put("StockholdersEquity", None, f"{bs}-12-31", 1000, filed)
+            put("CashAndCashEquivalentsAtCarryingValue", None, f"{bs}-12-31", 100, filed)
+    for tag, bs, report, v in sti:
+        put(tag, None, f"{bs}-12-31", v, f"{report + 1}-02-10")
+
+
+PRETAX = (
+    "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest"
+)
+
+
+def roic_by_year(engine, cik):
+    return {y.label: y.cell for y in trends.roic_series(engine, cik, AS_OF)}
+
+
+@pytest.mark.parametrize(
+    "tag",
+    ["ShortTermInvestments", "AvailableForSaleSecuritiesCurrent", "OtherShortTermInvestments",
+     "CashCashEquivalentsAndShortTermInvestments"],
+)  # fmt: skip
+def test_roic_reads_short_term_investments_under_every_tag_the_gate_reads(dbs, tag):
+    engine, _ = dbs
+    held = 700 if tag.startswith("Cash") else 600  # the combined tag includes the cash of 100
+    rows = [(tag, bs, y, held) for y in range(2022, 2026) for bs in (y - 1, y)]
+    roic_company(engine, "0000000043", rows)
+    got = roic_by_year(engine, "0000000043")
+    assert round(got["FY2025"].value, 4) == 1.0  # 300 ÷ (1,000 − 100 − 600)
+    assert round(got["FY2023"].value, 4) == 1.0
+
+
+def test_roic_a_tag_switch_reads_missing_and_a_line_that_ended_reads_none(dbs):
+    engine, _ = dbs
+    sti = "ShortTermInvestments"
+    # switch: the FY2024 report states neither year under a known tag
+    roic_company(engine, "0000000044", [(sti, 2021, 2022, 600), (sti, 2022, 2022, 600),
+                                        (sti, 2022, 2023, 600), (sti, 2023, 2023, 600)])  # fmt: skip
+    got = roic_by_year(engine, "0000000044")
+    assert round(got["FY2023"].value, 4) == 1.0
+    assert got["FY2024"].value is None and got["FY2025"].value is None
+    assert got["FY2024"].text.startswith("missing: short_term_investments at 2024-12-31")
+    assert "tag switch" in got["FY2024"].text
+    # ended: the FY2024 report still states FY2023, nothing for FY2024
+    roic_company(engine, "0000000045", [(sti, 2022, 2022, 600), (sti, 2022, 2023, 600),
+                                        (sti, 2023, 2023, 600), (sti, 2023, 2024, 600)])  # fmt: skip
+    got = roic_by_year(engine, "0000000045")
+    assert round(got["FY2024"].value, 4) == round(300 / 600, 4)  # avg(300, 900)
+    assert round(got["FY2025"].value, 4) == round(300 / 900, 4)
+    assert "no fact: long_term_debt, debt_current, short_term_investments" in got["FY2025"].text
+
+
+def test_roic_a_term_first_seen_in_a_later_comparative_is_a_switch_a_new_line_is_not(dbs):
+    engine, _ = dbs
+    sti = "ShortTermInvestments"
+    # FY2023 is known only from the FY2024 report: the FY2023 report used another tag, so
+    # FY2022 is unknown (MSFT FY2017/FY2018)
+    roic_company(engine, "0000000046", [(sti, 2023, 2024, 600), (sti, 2024, 2024, 600),
+                                        (sti, 2024, 2025, 600), (sti, 2025, 2025, 600)])  # fmt: skip
+    got = roic_by_year(engine, "0000000046")
+    assert got["FY2023"].value is None and "tag switch" in got["FY2023"].text
+    assert round(got["FY2024"].value, 4) == 1.0
+    # FY2024's own report states FY2024 and no prior year: a new line, nothing before
+    roic_company(engine, "0000000047", [(sti, 2024, 2024, 600), (sti, 2024, 2025, 600),
+                                        (sti, 2025, 2025, 600)])  # fmt: skip
+    got = roic_by_year(engine, "0000000047")
+    assert round(got["FY2023"].value, 4) == round(300 / 900, 4)
+    assert round(got["FY2025"].value, 4) == 1.0
+
+
+def test_an_old_ttm_does_not_outrank_newer_fiscal_years(dbs):
+    """AUD-38: quarters end in 2023; fiscal years run to 2025."""
+    engine, _ = dbs
+    cik = "0000000048"
+    entity(engine, cik, "Illustrative", "1231")
+    rev, gp, oi = ("RevenueFromContractWithCustomerExcludingAssessedTax", "GrossProfit",
+                   "OperatingIncomeLoss")  # fmt: skip
+    for y, r, g in ((2021, 400, 200), (2022, 400, 200), (2023, 400, 200), (2024, 400, 160),
+                    (2025, 400, 120)):  # fmt: skip
+        for tag, v in ((rev, r), (gp, g), (oi, 40)):
+            fact(engine, cik, tag, f"{y}-01-01", f"{y}-12-31", v, filed=f"{y + 1}-02-10")
+    for y in (2021, 2022):  # year-to-date 10-Q values: Q4 = fiscal year − nine months
+        for n, b in ((1, "03-31"), (2, "06-30"), (3, "09-30")):
+            for tag, v in ((rev, 100), (gp, 50), (oi, 10)):
+                fact(
+                    engine,
+                    cik,
+                    tag,
+                    f"{y}-01-01",
+                    f"{y}-{b}",
+                    v * n,
+                    filed=f"{y}-11-01",
+                    form="10-Q",
+                )
+    sig = {s.name: s for s in trends.trends_view(engine, cik, AS_OF).signals}
+    assert round(sig["gm_trend_pp"].value, 4) == -10.0  # 30% − 40%
+    assert sig["gm_trend_pp"].method.startswith("FY2025 vs prior fiscal year")
+    assert sig["opex_vs_sales"].method.startswith("FY2025 vs prior fiscal year")
+
+
+def test_a_missing_fiscal_year_is_no_base_year(dbs):
+    """AUD-39: FY2023 is not stored. FY2024 has no prior year, FY2025's 3-year base is FY2022."""
+    engine, _ = dbs
+    cik = "0000000049"
+    roic_company(engine, cik, [], years=(2020, 2021, 2022, 2024, 2025))
+    engine.execute(
+        "UPDATE fact SET value = 2000 WHERE cik = ? AND tag LIKE 'RevenueFrom%' AND period_end >= "
+        "'2024-01-01'", (cik,),
+    )  # fmt: skip
+    rows = {r.key: r.cells for r in trends.trends_view(engine, cik, AS_OF).rows}
+    assert rows["rev_yoy"]["FY2024"].text == "missing: no base year"
+    assert rows["rev_cagr3"]["FY2024"].value == pytest.approx(2 ** (1 / 3) - 1)  # on FY2021
+    assert rows["rev_yoy"]["FY2025"].value == 0
+    assert rows["roic"]["FY2024"].text == "missing: no opening invested capital"
+    assert roic_by_year(engine, cik)["FY2024"].text == "missing: no opening invested capital"
+    bk = health.Book(engine, cik, AS_OF)
+    assert bk.prior("2024-12-31") is None and bk.prior("2024-12-31", 2) == "2022-12-31"
+    assert stage._cagr3(engine, cik, "2025-12-31", AS_OF)[0] == pytest.approx(2 ** (1 / 3) - 1)
+    engine.execute("DELETE FROM fact WHERE cik = ? AND period_end LIKE '2021%'", (cik,))
+    assert stage._cagr3(engine, cik, "2024-12-31", AS_OF)[0] is None
 
 
 def test_gross_profit_derived_and_labelled(dbs):

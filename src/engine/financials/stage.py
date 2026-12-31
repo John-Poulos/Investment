@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from engine.financials import signal_rows
-from engine.financials.capex import at, fiscal_label, fy_points, near, total_capex
+from engine.financials.capex import at, fiscal_label, fy_points, near, total_capex, year_before
 from engine.sec.identity import normalize_cik
 from engine.signals import Source
 
@@ -148,14 +148,14 @@ def _cagr3(engine: sqlite3.Connection, cik: str, end: str, as_of: str) -> tuple[
     now = at(rev, end)
     if now is None:
         return None, "missing: no revenue for the latest fiscal year"
-    i = next((k for k, e in enumerate(ends) if near(e, end)), None)
-    if i is None or i < 3:
-        return None, "missing: fewer than 4 fiscal years of revenue"
-    base = rev[ends[i - 3]]
+    e3 = year_before(ends, end, 3)
+    if e3 is None:
+        return None, "missing: no revenue for the fiscal year 3 years earlier"
+    base = rev[e3]
     if base.value <= 0:
         return None, "not meaningful: base ≤ 0"
     g = (float(now.value) / float(base.value)) ** (1 / 3) - 1
-    return g, f"{fiscal_label(ends[i - 3])}→{fiscal_label(end)} revenue {now.value / 1e6:,.0f}M"
+    return g, f"{fiscal_label(e3)}→{fiscal_label(end)} revenue {now.value / 1e6:,.0f}M"
 
 
 def compute(engine: sqlite3.Connection, cik: str, as_of: str) -> StageResult:
