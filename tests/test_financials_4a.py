@@ -17,6 +17,7 @@ import pytest
 
 from engine import m01_rules
 from engine.financials import (
+    cvd,
     debt,
     distress,
     gate,
@@ -1023,3 +1024,79 @@ def test_missing_inputs_and_a_run_for_a_past_day_remove_nothing(dbs):
     signal_rows.write(engine, **kw, as_of="2026-05-01", value_text="pass", sources=src, today=TODAY,
                       dropped=gone)  # fmt: skip
     assert len(gone) == 1 and m01_rules.read_m04(engine, RIVN).gate.text == "pass"
+
+
+# --- Commercial paper and stale inputs (AUD-43, -44; D-M04-118, -119) ----------------------------
+
+
+@pytest.mark.parametrize(
+    ("tags", "want12", "want_total"),
+    [
+        (dict(LongTermDebtCurrent=100, CommercialPaper=60), 160, 1060),  # AAPL's tags
+        (dict(LongTermDebtCurrent=100, CommercialPaper=60, ShortTermBorrowings=70), 170, 1070),
+        (dict(DebtCurrent=160, CommercialPaper=60), 160, 1060),  # inside DebtCurrent (D-M04-33)
+        (dict(CommercialPaper=60), 60, 960),
+    ],
+)
+def test_commercial_paper_is_debt_unless_a_wider_tag_holds_it(dbs, tags, want12, want_total):
+    engine, _ = dbs
+    c, end = "0000000002", "2026-06-30"
+    base = {"LongTermDebtNoncurrent": 900, "CashAndCashEquivalentsAtCarryingValue": 200}
+    inst(engine, c, end, "2026-08-10", **base, **tags)
+    d12, text, _used = gate._debt12(engine, c, TODAY, end, False)
+    assert d12 == want12 * M
+    p = debt.Book(engine, c, TODAY).point(end)
+    assert p.total_debt == want_total * M
+    named = "ShortTermBorrowings" not in tags and "DebtCurrent" not in tags
+    assert ("+ CommercialPaper" in p.debt_text) == named
+
+
+def test_commercial_paper_beside_the_long_term_total(dbs):
+    engine, _ = dbs
+    c, end = "0000000002", "2026-06-30"
+    inst(engine, c, end, "2026-08-10", LongTermDebt=1000, CommercialPaper=60)
+    p = debt.Book(engine, c, TODAY).point(end)
+    assert p.total_debt == 1060 * M and "+ CommercialPaper" in p.debt_text
+
+
+def test_old_cash_flows_do_not_pair_with_a_new_balance_sheet(dbs):
+    engine, _ = dbs
+    c = "0000000001"
+    entity(engine, c, "Stale Flow Co", "3711", ticker="STAL")
+    quarter(engine, c, "2025-07-01", "2025-09-30", "2025-11-10", 100, 10)
+    quarter(engine, c, "2025-10-01", "2025-12-31", "2026-02-10", 100, 10)
+    inst(engine, c, "2026-03-31", "2026-05-10", CashAndCashEquivalentsAtCarryingValue=500)
+    g = gate.evaluate(engine, c, "STAL", TODAY, models=MF, calendar=False)
+    assert g.state == "pass" and "2025-12-31" in g.input_age  # one quarter older: named
+    inst(engine, c, "2026-06-30", "2026-08-10", CashAndCashEquivalentsAtCarryingValue=500)
+    g = gate.evaluate(engine, c, "STAL", TODAY, models=MF, calendar=False)
+    assert g.state == "incomplete" and not g.bases
+    assert any("operating cash flow ends 2025-12-31" in m for m in g.missing)
+    assert g.gate_inputs[0][0] == "operating_cash_flow"
+
+
+def test_cvd_reads_no_state_from_old_revenue(dbs):
+    engine, _ = dbs
+    c, tag = "0000000001", "Revenues"
+    entity(engine, c, "Stale Revenue Co", "3711", ticker="STAL")
+    for y, v in ((2023, 1000), (2024, 900)):
+        fact(engine, c, tag, f"{y}-01-01", f"{y}-12-31", v, f"{y + 1}-02-10", "10-K")
+        inst(engine, c, f"{y}-12-31", f"{y + 1}-02-10", "10-K", Assets=5000)
+    inst(engine, c, "2025-03-31", "2025-05-10", Assets=5000)
+    r = cvd.evaluate(engine, c, "STAL", "2025-05-20", models=MF, calendar=False)
+    assert not r.missing and r.active
+    inst(engine, c, "2025-06-30", "2025-08-10", Assets=5000)
+    r = cvd.evaluate(engine, c, "STAL", "2025-08-20", models=MF, calendar=False)
+    assert "12-month revenue ends 2024-12-31" in r.missing and r.state is None and not r.active
+
+
+def test_cvd_quarter_test_ignores_a_quarter_older_than_the_year(dbs):
+    engine, _ = dbs
+    c = "0000000001"
+    for y, v in ((2022, 100), (2023, 60)):  # quarters tagged until mid-2023 only, −40%
+        fact(engine, c, "Revenues", f"{y}-04-01", f"{y}-06-30", v, f"{y}-08-10")
+    for y in (2023, 2024):
+        fact(engine, c, "Revenues", f"{y}-01-01", f"{y}-12-31", 400, f"{y + 1}-02-10", "10-K")
+    a = cvd.activation(engine, c, "2025-03-01")
+    assert a.ref == "2024-12-31" and not a.triggers
+    assert any("newest quarterly revenue ends 2023-06-30" in t for t in a.tests)
