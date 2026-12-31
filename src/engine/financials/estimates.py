@@ -31,7 +31,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from engine.financials.capex import fiscal_label, near
-from engine.financials.text import clean, doc_scale, numbers, sentence_at, sentences
+from engine.financials.text import clean, doc_scale, modal_re, numbers, sentence_at, sentences
 from engine.sec.asof import facts_as_of
 from engine.sec.identity import normalize_cik
 
@@ -98,7 +98,7 @@ KIND = (
     ("catch_up", re.compile(r"catch[- ]up|booking rates?", re.I)),
     ("contract", re.compile(r"contract|profitability|long-term (?:product )?service", re.I)),
 )
-HYPOTHETICAL = re.compile(r"\b(?:may|could|might|if)\b", re.I)
+HYPOTHETICAL = modal_re("could", "might", "if")
 OBJECTS = (
     ("after_tax", re.compile(r"net (?:income|earnings|loss)|after[- ]tax|attributable to", re.I)),
     (

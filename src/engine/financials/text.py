@@ -92,6 +92,27 @@ def clean(text: str) -> str:
     return " ".join(text.split())
 
 
+# "may" is a modal; "May" is also a month (AUD-4). The month is never a modal: before a day or
+# year ("May 31", "MAY 2026", "May of 2026"), beside June, or, capitalised, after a word that
+# places it in time ("in May", "late May", "the May amendment", "April and May").
+_MONTH_AFTER = r"(?!,?\s+(?:of\s+)?\d)(?!,?\s+(?:(?:and|or|to|through)\s+)?June\b)"
+_MONTH_BEFORE = "".join(
+    rf"(?<!\b{w}\s)"
+    for w in (
+        "in", "since", "by", "late", "early", "until", "till", "through", "during", "from",
+        "before", "after", "of", "to", "last", "this", "next", "the", "our", "its", "a",
+        r"April", r"April\sand", r"April\sor", r"April,",
+    )
+) + r"(?<!\bmid-)"  # fmt: skip
+_MAY = rf"(?:(?-i:may)|(?-i:MAY){_MONTH_AFTER}|{_MONTH_BEFORE}(?-i:May){_MONTH_AFTER})"
+
+
+def modal_re(*others: str) -> re.Pattern[str]:
+    """The modal "may" (never the month) or one of the `others` (regex alternatives), as whole
+    words, any case. Every hypothetical test of filing text is built on this."""
+    return re.compile(rf"\b(?:{'|'.join((_MAY, *others))})\b", re.I)
+
+
 def doc_scale(text: str) -> float:
     """The document's stated table scale: millions, thousands, or units."""
     head = text[:200_000].lower()

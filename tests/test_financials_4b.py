@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from engine.financials import gate, gate_step, gate_text, gate_text_step, gate_view, models, queue
+from engine.financials.text import modal_re
 from engine.sec.documents import IndexDoc, store_document
 from tests.conftest import FIXTURES
 from tests.test_financials_4a import RIVN, entity, rivian
@@ -225,6 +226,116 @@ def test_live_check_1_only_asserted_breaches_fail():
     assert classes("We have never breached a covenant under our credit facility.") == ["no_default"]
     # a waiver of something other than a default is no waived breach
     assert classes("The holders of the notes waived their right to receive interest in kind.") == []
+
+
+# --- Audit fixes AUD-4 (the month "May") and AUD-15 (the modal's clause, waivers) ------------------
+
+MAY_JUNE = (  # the same sentence must read the same with either month
+    ("As of {m} 31, 2026, we were not in compliance with the leverage ratio covenant under the Credit Agreement.", ["breach_unwaived"]),
+    ("Since {m} 2026, there is substantial doubt about our ability to continue as a going concern.", ["management_exists"]),
+    ("In {m}, conditions arose that raise substantial doubt about our ability to continue as a going concern.", ["management_exists"]),
+    ("On {m} 4, 2026, Nasdaq determined to delist our common stock.", ["delisting"]),
+    ("In late {m} we entered into a forbearance agreement with the lenders under our term loan.", ["forbearance"]),
+    ("By the end of {m}, our term loan had become immediately due and payable.", ["acceleration"]),
+)  # fmt: skip
+
+
+@pytest.mark.parametrize(("sent", "want"), MAY_JUNE)
+def test_the_month_may_reads_like_june(sent, want):
+    assert classes(sent.format(m="June")) == want
+    assert classes(sent.format(m="May")) == want
+
+
+@pytest.mark.parametrize(
+    ("text", "modal"),
+    [
+        ("we may be in default", True),
+        ("We May Not Be Able to Continue", True),
+        ("we may, in 2026, be in default", True),
+        ("May we continue?", True),
+        ("as of May 31, 2026", False),
+        ("AS OF MAY 31, 2026", False),
+        ("the 31st of May", False),
+        ("in May of 2026", False),
+        ("May of 2026", False),
+        ("In May we closed the sale", False),
+        ("by May and again later", False),
+        ("until\nMay", False),
+        ("mid-May", False),
+        ("between April and May", False),
+        ("the May amendment", False),
+        ("the holders may 30 days later", True),
+        ("In May, we may default", True),
+    ],
+)
+def test_modal_helper_separates_the_month_from_the_modal(text, modal):
+    assert bool(modal_re("if").search(text)) is modal
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        "Our losses, which may persist, raise substantial doubt about our ability to continue as a going concern.",
+        "We may not be able to obtain financing, and there is substantial doubt about our ability to continue as a going concern.",
+        "Because we may not be able to raise capital, there is substantial doubt about our ability to continue as a going concern.",
+        "Our recurring losses (which could increase) raise substantial doubt about our ability to continue as a going concern.",
+        "Our lenders might not extend the loan; our cash position raises substantial doubt about our ability to continue as a going concern.",
+    ],
+)
+def test_a_modal_in_another_clause_does_not_hide_the_doubt(sent):
+    assert classes(sent) == ["management_exists"]
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        "Our losses, which could raise substantial doubt about our ability to continue as a going concern, are growing.",
+        "Our losses could, if they persist, raise substantial doubt about our ability to continue as a going concern.",
+        "Our losses, which may, if they persist, raise substantial doubt about our ability to continue as a going concern, are growing.",
+        "If we cannot raise capital, there is substantial doubt about our ability to continue as a going concern.",
+        "If sales fall, we may cut costs, and there is substantial doubt about our ability to continue as a going concern.",
+        "These conditions may raise substantial doubt about our ability to continue as a going concern.",
+    ],
+)
+def test_a_modal_on_the_doubt_itself_stays_hypothetical(sent):
+    assert classes(sent) == ["hypothetical"]
+
+
+BREACHED = "As of June 30, 2026, we were not in compliance with the leverage covenant under the Credit Agreement"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        " and intend to request a waiver.",
+        ", and we have requested a waiver from the lenders.",
+        ", and we expect the breach to be waived.",
+        " and are in the process of obtaining a waiver.",
+        ", which must be cured within 30 days.",
+        ", and we have not obtained a waiver.",
+        ". We are seeking a waiver of such breach.",
+        ". We cannot assure you that the lenders will waive this default.",
+        ". Unless this breach is waived or cured, the lenders may accelerate the loan.",
+    ],
+)
+def test_a_waiver_only_hoped_for_is_not_a_waiver(tail):
+    assert classes(BREACHED + tail)[0] == "breach_unwaived"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        ", and the lenders waived the breach.",
+        ", for which it received a limited waiver.",
+        " but have since obtained the lenders\u2019 written waiver.",
+        ", and we requested and were granted a waiver.",
+        ", which has been cured.",
+        ". We obtained a waiver of such breach.",
+        ". This default was waived by the lenders in July.",
+    ],
+)
+def test_a_waiver_obtained_or_granted_is_a_waiver(tail):
+    assert classes(BREACHED + tail)[0] == "breach_waived"
 
 
 def test_ifrs_material_uncertainty_exists_fails_hypothetical_and_requirements_do_not():

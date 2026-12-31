@@ -390,6 +390,16 @@ def test_ge_change_in_estimated_profitability_amount_is_the_change():
     assert not estimates.qualifies(cash, "")[0]  # a cash-flow variance
 
 
+def test_the_month_may_hides_no_estimate_change():
+    """AUD-4: a useful-life change made in May counts like one made in June."""
+    for month in ("June", "May"):
+        sent = (
+            f"In {month} 2025, we changed the estimated useful lives of our servers, which "
+            "increased net income by $2.3 billion."
+        )
+        assert estimates.qualifies(sent, "")[0], month
+
+
 def test_hypothetical_general_clause_before_such_adjustments_counts_only_with_estimate():
     ok = (
         "Revisions may affect a product services agreement’s total estimated profitability "
