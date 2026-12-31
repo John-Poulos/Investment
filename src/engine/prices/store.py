@@ -8,7 +8,8 @@ Update rule per symbol:
   of the overlap comes back with another adjusted close, dividend or split factor (an
   adjustment posted late, D-STO-43).
 - bars dated on a computed NYSE holiday are not stored; a stored bar that the reply leaves
-  out between its first and last date was withdrawn and is removed (D-STO-42).
+  out between its first and last date was withdrawn and is removed (D-STO-42), but a short
+  reply is not believed alone: the full history is fetched and decides.
 - a full history replaces the stored one only when it still covers it: an empty or cut
   reply is a failure and deletes nothing.
 A throttle or budget stop ends a batch; the remaining symbols wait for the next run.
@@ -251,10 +252,15 @@ def update_symbol(
     if isinstance(res, Ok) and not full:
         rows, _ = _sessions(res.data)
         late = _late_adjustment(engine, symbol, rows)
-        if late or any(_event(r) for r in rows if str(r["date"])[:10] > last):
-            # dividend or split, on time or late: every earlier adjusted price changed
+        lacking = [d for d in _withdrawn(engine, symbol, _dates(rows))
+                   if not nyse_holiday(date.fromisoformat(d))]  # fmt: skip
+        if late or lacking or any(_event(r) for r in rows if str(r["date"])[:10] > last):
+            # dividend or split, on time or late: every earlier adjusted price changed. A
+            # stored session the reply lacks: one short reply must not delete a real bar
             if late:
                 notes.append(f"adjusted prices changed in the overlap ({late}): history refetched")
+            if lacking:
+                notes.append(f"reply without {', '.join(lacking)}: history refetched")
             full, recent = True, _dates(rows)
             res = client.daily(symbol, FULL_START)
     if isinstance(res, Ok):

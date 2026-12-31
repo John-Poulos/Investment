@@ -70,12 +70,28 @@ def test_an_empty_or_cut_history_reply_never_deletes_bars(dbs, reply):
 def test_a_withdrawn_bar_is_removed_inside_the_reply_only(dbs):
     engine, _ = dbs
     put(engine, [bar(f"2026-10-{n:02d}", 10) for n in (1, 2, 5, 6, 7, 8)])
-    # the reply covers 10-05 to 10-07 without 10-06: 10-02 and 10-08 are outside it
-    c, _ = client(engine, [(200, [bar("2026-10-05", 10), bar("2026-10-07", 10)])])
+    # the reply covers 10-05 to 10-08 without 10-06; the history confirms it is gone
+    short = [bar(f"2026-10-{n:02d}", 10) for n in (5, 7, 8)]
+    history = [bar("2026-10-01", 10), bar("2026-10-02", 10), *short]
+    c, t = client(engine, [(200, short), (200, history)])
     u = update_symbol(engine, c, "META", None, NOW)
     assert list(stored(engine)) == [f"2026-10-{n:02d}" for n in (1, 2, 5, 7, 8)]
-    assert u.detail == "withdrawn bar removed: 2026-10-06"
+    assert "withdrawn bar removed: 2026-10-06" in u.detail and len(t.calls) == 2
     assert engine.execute("SELECT bars FROM price_fetch").fetchone()[0] == 5
+
+
+def test_a_short_reply_alone_does_not_delete_a_real_session(dbs):
+    """A vendor glitch leaves 10-06 out once: a tracked name is next fetched 3 days later, from
+    after that day, so the hole would have stayed."""
+    engine, _ = dbs
+    rows = [bar(f"2026-10-{n:02d}", 10) for n in (1, 2, 5, 6, 7, 8)]
+    put(engine, rows)
+    c, _ = client(engine, [(200, [rows[2], rows[4], rows[5]]), (200, rows)])
+    u = update_symbol(engine, c, "META", None, NOW)
+    assert u.outcome == "ok" and "2026-10-06" in stored(engine) and "removed" not in u.detail
+    c, _ = client(engine, [(200, [rows[2], rows[4], rows[5]]), (429, b"x")])
+    assert update_symbol(engine, c, "META", None, NOW).outcome == "throttled"
+    assert len(stored(engine)) == 6  # no confirmation, nothing deleted
 
 
 def test_a_bar_on_a_market_holiday_is_not_stored(dbs):
