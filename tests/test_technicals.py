@@ -343,19 +343,45 @@ def test_rev_1m_known_answer():
 
 def test_earnings_window_with_after_close_shift(dbs):
     engine, _ = dbs
-    event(engine, NVDA, "2026-09-11", "2026-09-11T16:20:00.000Z", acc="A-base-after")
-    event(engine, NVDA, "2026-09-11", "2026-09-11T08:00:00.000Z", acc="B-base-day")
-    event(engine, NVDA, "2026-10-09", "2026-10-09T16:05:00.000Z", acc="C-end-after")
-    event(engine, NVDA, "2026-10-09", "2026-10-09T09:00:00.000Z", acc="D-end-day")
+    event(engine, NVDA, "2026-09-11", "2026-09-11T20:20:00.000Z", acc="A-base-after")
+    event(engine, NVDA, "2026-09-11", "2026-09-11T12:00:00.000Z", acc="B-base-day")
+    event(engine, NVDA, "2026-10-09", "2026-10-09T20:05:00.000Z", acc="C-end-after")
+    event(engine, NVDA, "2026-10-09", "2026-10-09T16:05:00.000Z", acc="D-end-day")
     event(engine, NVDA, "2026-09-20", None, acc="E-no-time")
-    event(engine, NVDA, "2026-09-21", "2026-09-21T09:00:00.000Z", acc="F-6k", item="6-K",
+    event(engine, NVDA, "2026-09-21", "2026-09-21T13:00:00.000Z", acc="F-6k", item="6-K",
           category="foreign_report", form="6-K")  # fmt: skip
     got = earnings.earnings_in_window(engine, NVDA, "2026-09-11", "2026-10-09")
     assert [c.accession for c in got] == ["A-base-after", "E-no-time", "D-end-day"]
     assert got[0].after_close and "after the close" in got[0].text()
     assert [c.accession for c in earnings.foreign_reports_in_window(
         engine, NVDA, "2026-09-11", "2026-10-09")] == ["F-6k"]  # fmt: skip
-    assert earnings.accepted_clock("bad") is None
+    assert earnings.accepted_et("bad", "2026-10-09") is None
+
+
+@pytest.mark.parametrize(
+    ("stamp", "filed", "et", "after"),
+    [
+        # stamps from the owner's logs
+        ("2026-09-30T20:02:00.000Z", "2026-09-30", "2026-09-30 16:02", True),  # MU results
+        ("2026-10-02T13:04:00.000Z", "2026-10-02", "2026-10-02 09:04", False),  # TSLA deliveries
+        ("2026-07-31T00:30:28.000Z", "2026-07-30", None, False),  # AAPL: does not fit
+        ("2026-01-30T02:30:33.000Z", "2026-01-29", None, False),  # AAPL, winter
+        # 16:05 UTC in summer is noon in New York; winter is UTC-5
+        ("2026-08-05T16:05:12.000Z", "2026-08-05", "2026-08-05 12:05", False),
+        ("2026-02-05T21:05:00.000Z", "2026-02-05", "2026-02-05 16:05", True),
+        # accepted Friday 18:00 ET, dated Monday: counts on its filing date
+        ("2026-10-09T22:00:00.000Z", "2026-10-12", "2026-10-09 18:00", False),
+        ("2026-10-09T08:00:00.000Z", "2026-10-09", None, False),  # before EDGAR opens
+        ("2026-10-09T20:05:00", "2026-10-09", None, False),  # no zone
+        (None, "2026-10-09", None, False),
+    ],
+)
+def test_aud60_acceptance_stamps_are_utc(stamp, filed, et, after):
+    at = earnings.accepted_et(stamp, filed)
+    assert (at and f"{at:%Y-%m-%d %H:%M}") == et
+    c = earnings.Catalyst("a", "2.02", "8-K", filed, stamp, "Results")
+    assert c.after_close is after
+    assert ("time unknown" in c.text()) is (stamp is not None and et is None)
 
 
 # --- M01 rule readers -------------------------------------------------------------------------
@@ -550,7 +576,7 @@ def test_news_move_overrides_the_reversal_reading(dbs):
     r = rows(engine, "0001318605", "rev_1m")[0]
     assert r["value"] == pytest.approx(2.5) and r["value_text"] == "extended_up"
     # Tesla's deliveries report carries Item 2.02 (D-M02-23): it counts as news
-    event(engine, "0001318605", "2026-10-02", "2026-10-02T09:00:00.000Z")
+    event(engine, "0001318605", "2026-10-02", "2026-10-02T13:04:00.000Z")
     run_pass(engine, {"TSLA": "0001318605"})
     r = rows(engine, "0001318605", "rev_1m")[0]
     assert r["value_text"] == "news_move" and r["value"] == pytest.approx(2.5)

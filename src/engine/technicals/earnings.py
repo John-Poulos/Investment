@@ -10,9 +10,12 @@ A window runs from one weekly close to a later one: (start, end]. An event count
 first session falls inside: filed in (start, end] during the day, or filed in [start, end)
 after the close (an after-close filing on the window's last day moves next week's price).
 
-EDGAR's `acceptanceDateTime` (submissions JSON) carries the Eastern clock time with a "Z"
-suffix (e.g. 16:05:12 for a release after the 16:00 close); the clock time is read as US
-Eastern (D-M09-9).
+EDGAR's `acceptanceDateTime` (submissions JSON, "…Z") is read as UTC and converted to US
+Eastern (D-M09-18, audit fix AUD-60; it was read as Eastern before): Micron's 2026-09-30
+results carry 20:02Z = 16:02 ET, Tesla's 2026-10-02 deliveries 13:04Z = 09:04 ET. Some stamps
+do not fit: Apple's results releases (16:30 ET) carry 00:30Z / 02:30Z of the next day, i.e.
+20:30 / 21:30 ET on a filing dated that same day, which EDGAR's 17:30 ET cut-off rules out. A
+stamp that contradicts its filing date is unknown and the filing date is used (`accepted_et`).
 
 Foreign filers' 6-Ks carry no item code (`foreign_report`). A 6-K whose stored exhibit is an
 earnings release counts as an earnings event (M09 Part 2, coordinator decision on open item
@@ -30,11 +33,15 @@ from __future__ import annotations
 import re
 import sqlite3
 from dataclasses import dataclass
-from datetime import time
+from datetime import date, datetime, time
+from zoneinfo import ZoneInfo
 
 from engine.sec.identity import normalize_cik
 
 CLOSE = time(16, 0)
+MARKET_TZ = ZoneInfo("America/New_York")
+EDGAR_OPEN, EDGAR_CUTOFF = time(6, 0), time(17, 30)  # same-day filing date (EDGAR hours, ET)
+EARLIER_DAYS = 5  # accepted after the cut-off, dated the next business day (long weekends)
 RELEASE_TYPES = ("EX-99", "EX-99.1", "EX-99.01")
 HEAD_CHARS = 400
 _NAMED = re.compile(r"earn|result", re.I)
@@ -108,8 +115,8 @@ class Catalyst:
 
     @property
     def after_close(self) -> bool:
-        t = accepted_clock(self.accepted_at)
-        return t is not None and t >= CLOSE and self.accepted_at[:10] == self.filed
+        at = accepted_et(self.accepted_at, self.filed)
+        return at is not None and at.time() >= CLOSE and at.date().isoformat() == self.filed
 
     def in_window(self, start: str, end: str) -> bool:
         if self.after_close:
@@ -122,7 +129,14 @@ class Catalyst:
         return f"{self.form} earnings release" if self.exhibit else f"{self.form} item {self.item}"
 
     def text(self) -> str:
-        when = f" {self.accepted_at[11:16]} ET" if accepted_clock(self.accepted_at) else ""
+        at = accepted_et(self.accepted_at, self.filed)
+        if at is None:
+            when = (f" (acceptance stamp {self.accepted_at} does not fit the filing date: time "
+                    "unknown)" if self.accepted_at else "")  # fmt: skip
+        elif at.date().isoformat() == self.filed:
+            when = f" {at:%H:%M} ET"
+        else:
+            when = f" (accepted {at:%Y-%m-%d %H:%M} ET)"
         after = " (after the close: counts from the next session)" if self.after_close else ""
         if self.exhibit:
             return (f"{self.form} {self.accession} filed {self.filed}{when}{after}, earnings-"
@@ -130,15 +144,23 @@ class Catalyst:
         return f"{self.form} item {self.item} {self.accession} filed {self.filed}{when}{after}"
 
 
-def accepted_clock(accepted_at: str | None) -> time | None:
-    """The clock time of an EDGAR acceptance stamp ("2026-08-05T16:05:12.000Z"), read as US
-    Eastern; None when absent or unreadable."""
-    if not accepted_at or len(accepted_at) < 16 or accepted_at[10] not in "T ":
-        return None
+def accepted_et(accepted_at: str | None, filed: str) -> datetime | None:
+    """An EDGAR acceptance stamp ("2026-09-30T20:02:12.000Z", UTC) in US Eastern time; None
+    when absent, unreadable, or impossible for the filing date: a same-day filing is accepted
+    between 06:00 and 17:30 ET, a later one is dated the next business day."""
     try:
-        return time(int(accepted_at[11:13]), int(accepted_at[14:16]))
+        at = datetime.fromisoformat((accepted_at or "").replace("Z", "+00:00"))
+        day = date.fromisoformat(filed[:10])
     except ValueError:
         return None
+    if at.tzinfo is None:
+        return None  # no zone stated
+    at = at.astimezone(MARKET_TZ)
+    gap = (day - at.date()).days
+    clock = at.time().replace(second=0, microsecond=0)
+    if gap == 0:
+        return at if EDGAR_OPEN <= clock <= EDGAR_CUTOFF else None
+    return at if 0 < gap <= EARLIER_DAYS else None
 
 
 def _rows(engine: sqlite3.Connection, cik: str, start: str, end: str, category: str):
