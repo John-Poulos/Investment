@@ -39,6 +39,7 @@ from engine.llm.runs import run as llm_run
 from engine.moneyflow import allocation as mf_allocation
 from engine.moneyflow import views as mf_views
 from engine.news import views as news_views
+from engine.news.items import web_url
 from engine.official import views as off_views
 from engine.prices import store as prices
 from engine.prices.tiingo import MissingKey, TiingoClient, token_from_env
@@ -46,7 +47,8 @@ from engine.store.db import connect, migrate
 from engine.supply import gold as supply_gold
 from engine.themes import proposals, tiers
 from engine.themes import views as themes
-from engine.ui import services
+from engine.ui import security, services
+from engine.ui.security import local_path
 from engine.ui.settings import UiSettings
 from engine.ui.viewer import Viewer, current_viewer, require_owner
 
@@ -177,10 +179,13 @@ OwnerDep = Annotated[Viewer, Depends(require_owner)]
 
 def create_app(settings: UiSettings) -> FastAPI:
     app = FastAPI(title="Investment engine", docs_url=None, redoc_url=None)
+    # this PC's own pages only (D-UI-61): checked before static files and every route
+    app.add_middleware(security.LocalOnly, hosts=(*security.LOCAL_HOSTS, settings.host))
     app.mount("/static", RevalidatedStatic(directory=STATIC), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.globals["static"] = static_url_for(static_versions())  # cache-busting
     templates.env.filters["num"] = fmt_number
+    templates.env.filters["web_url"] = web_url  # http(s) links only (D-UI-62)
     templates.env.globals["source_label"] = source_label  # D-M02-21 labels
     templates.env.globals["is_sec"] = is_sec
     templates.env.globals["sec_filing_url"] = services.filing_index_url  # M04 Part 1a
@@ -560,7 +565,7 @@ def create_app(settings: UiSettings) -> FastAPI:
         """'wrong?' on a 13F/13D/13G record: removed and kept out of later runs (D-M02-42).
         Undo on the Runs page."""
         fin_links.wrong_holding(engine, holding_id, owner.id, datetime.now(UTC))
-        return RedirectResponse(back if back.startswith("/") else "/", 303)
+        return RedirectResponse(local_path(back, "/"), 303)
 
     @app.post("/fin/suppress/undo")
     def fin_wrong_undo(engine: Engine, owner: OwnerDep,
@@ -628,7 +633,7 @@ def create_app(settings: UiSettings) -> FastAPI:
             done = review.undo_label(engine, corpus, label_id, owner.id, datetime.now(UTC))
         except review.ReviewError as e:
             done = str(e)
-        target = back if back.startswith("/") and not back.startswith("//") else "/runs"
+        target = local_path(back, "/runs")
         sep = "&" if "?" in target else "?"
         return RedirectResponse(f"{target}{sep}msg=undone&detail={quote(done)}", 303)
 
@@ -803,7 +808,7 @@ def create_app(settings: UiSettings) -> FastAPI:
             msg = "Enter the moat verdict on the M06 setup page (it closes this item)."
             return RedirectResponse(f"/m06/setup?error={quote(msg)}#m06-{it0.ticker or ''}", 303)
         if it0 and it0.kind.startswith("m04_"):
-            to = back if back.startswith("/") and not back.startswith("//") else "/review"
+            to = local_path(back, "/review")
             sep = "&" if "?" in to else "?"
             try:
                 done = review.m04_action(engine, item_id, action, note, owner.id, now,
@@ -1003,7 +1008,7 @@ def create_app(settings: UiSettings) -> FastAPI:
         cik = services.resolve_ticker(engine, t)
         if cik is None:
             raise HTTPException(404, f"Unknown ticker {t}.")
-        to = back if back.startswith("/") and not back.startswith("//") else "/m06/setup"
+        to = local_path(back, "/m06/setup")
         sep = "&" if "?" in to else "?"
         anchor = f"#m06-{t}" if to.startswith("/m06/") else "#moat"
         now = datetime.now(UTC)

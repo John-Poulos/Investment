@@ -52,7 +52,7 @@
     <tr><th>Date</th><th>Grade</th><th>Headline</th><th>Companies</th><th>Phrase</th><th>Sources</th></tr>
     {% for n in news.items %}{% set t = n.themes | selectattr('key', 'equalto', d.key) | first %}
     <tr><td style="white-space:nowrap">{{ n.date }}</td><td>{{ n.grade }}</td>
-      <td>{% if n.url %}<a href="{{ n.url }}" target="_blank" rel="noopener">{{ n.title }}</a>{% else %}{{ n.title }}{% endif %}</td>
+      <td>{% if n.url | web_url %}<a href="{{ n.url }}" target="_blank" rel="noopener">{{ n.title }}</a>{% else %}{{ n.title }}{% endif %}</td>
       <td>{% for tk in n.tickers %}<a href="/c/{{ tk }}?tab=news">{{ tk }}</a>{{ ', ' if not loop.last }}{% endfor %}</td>
       <td class="muted">{{ t.phrase if t else '' }}</td><td class="muted">{{ n.sources | join(' · ') }}</td></tr>
     {% endfor %}
@@ -81,7 +81,7 @@
     <tr><th>Published</th><th>Type</th><th>Title</th><th>Agency</th><th>Phrase</th></tr>
     {% for f in rows %}
     <tr><td style="white-space:nowrap">{{ f.publication_date }}</td><td>{{ f.doc_type }}</td>
-      <td>{% if f.url %}<a href="{{ f.url }}" target="_blank" rel="noopener">{{ f.title }}</a>{% else %}{{ f.title }}{% endif %}{% if f.abstract %}<div class="muted">{{ f.abstract }}</div>{% endif %}</td>
+      <td>{% if f.url | web_url %}<a href="{{ f.url }}" target="_blank" rel="noopener">{{ f.title }}</a>{% else %}{{ f.title }}{% endif %}{% if f.abstract %}<div class="muted">{{ f.abstract }}</div>{% endif %}</td>
       <td class="muted">{{ f.agencies or '—' }}</td><td class="muted">{{ f.phrase }}</td></tr>
     {% endfor %}
   </table>
@@ -95,7 +95,7 @@
   <table class="data">
     <tr><th>Bill</th><th>Status</th><th>Title</th><th>Latest action</th><th>Phrase</th></tr>
     {% for b in official.bills %}
-    <tr><td style="white-space:nowrap">{% if b.url %}<a href="{{ b.url }}" target="_blank" rel="noopener">{{ b.bill_type }} {{ b.number }}</a>{% else %}{{ b.bill_type }} {{ b.number }}{% endif %} <span class="muted">(Congress {{ b.congress }})</span></td>
+    <tr><td style="white-space:nowrap">{% if b.url | web_url %}<a href="{{ b.url }}" target="_blank" rel="noopener">{{ b.bill_type }} {{ b.number }}</a>{% else %}{{ b.bill_type }} {{ b.number }}{% endif %} <span class="muted">(Congress {{ b.congress }})</span></td>
       <td>{% if b.status == 'enacted' %}<span class="warn">enacted</span>{% else %}introduced{% endif %}</td>
       <td>{{ b.title }}{% if b.summary %}<div class="muted">{{ b.summary }}</div>{% endif %}</td>
       <td class="muted">{% if b.latest_action %}{{ b.latest_action_date or '' }} {{ b.latest_action }}{% else %}not read yet{% endif %}</td><td class="muted">{{ b.phrase }}</td></tr>

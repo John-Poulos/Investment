@@ -52,6 +52,20 @@ def snippet(text: str | None, limit: int = SNIPPET_MAX) -> str | None:
     return (cut[:space] if space > limit // 2 else cut).rstrip(" ,;:-") + "…"
 
 
+def web_url(url: str | None) -> str | None:
+    """The link when it is http or https with a host, else None: a feed can send
+    `javascript:` or `data:`, which would run in the app's own page (AUD-61)."""
+    if not isinstance(url, str):
+        return None
+    u = url.strip()
+    try:
+        parts = urlsplit(u)
+        host = parts.hostname
+    except ValueError:  # e.g. an unclosed IPv6 bracket
+        return None
+    return u if parts.scheme in ("http", "https") and host else None
+
+
 def url_key(url: str | None) -> str | None:
     """Scheme, 'www.', fragment, tracking parameters and a trailing slash removed;
     None for vendor redirect links (they differ per vendor for the same article)."""

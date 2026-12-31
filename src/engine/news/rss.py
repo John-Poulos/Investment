@@ -18,7 +18,7 @@ import feedparser
 
 from engine.news.config import Feed, domain
 from engine.news.fetch import Fetcher
-from engine.news.items import RawItem, clean, snippet
+from engine.news.items import RawItem, clean, snippet, web_url
 from engine.sec.client import iso
 from engine.sec.results import Failed
 
@@ -48,6 +48,14 @@ def _body(entry: feedparser.FeedParserDict) -> str | None:
     return None
 
 
+def _link(feed: Feed, link: str | None) -> str | None:
+    """Resolved against the feed URL (Q4 sends relative links); http(s) only (AUD-61)."""
+    try:
+        return web_url(urljoin(feed.url, link)) if link else None
+    except ValueError:  # an unreadable link loses the link, not the feed
+        return None
+
+
 def parse(feed: Feed, body: bytes, cik: str | None = None) -> list[RawItem] | str:
     """Items of the feed, or the reason it could not be read."""
     parsed = feedparser.parse(body)
@@ -59,7 +67,7 @@ def parse(feed: Feed, body: bytes, cik: str | None = None) -> list[RawItem] | st
         title = clean(e.get("title"))
         if not title:
             continue
-        link = urljoin(feed.url, e["link"]) if e.get("link") else None  # relative links (Q4)
+        link = _link(feed, e.get("link"))
         out.append(
             RawItem(
                 channel=feed.channel,

@@ -155,7 +155,7 @@ def company_view(
         v.nep = s.nep.text()
     v.cap = getattr(s.cap, "text", "") if s.cap is not None else ""
     v.ev = s.ev_text or (f"EV incomplete: {s.ev_missing}" if s.ev_missing else "")
-    v.twelve, v.trap, v.notes = s.twelve, r.trap, list(r.notes)
+    v.twelve, v.trap, v.notes = s.twelve, r.trap, [*r.notes, *([s.nonop] if s.nonop else [])]
     for key in ROW_KEYS:
         m = s.m(key)
         pc = r.pctiles.get(key)

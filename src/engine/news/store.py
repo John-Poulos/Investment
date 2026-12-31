@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 
 from engine.news import match
 from engine.news.config import NewsConfig, domain, matches_domain
-from engine.news.items import RawItem, clean, similar, snippet, title_key, url_key
+from engine.news.items import RawItem, clean, similar, snippet, title_key, url_key, web_url
 from engine.sec.client import iso
 
 COMPANY_CHANNELS = ("ir_rss", "sec_8k")  # the company's own words: grade A
@@ -83,7 +83,9 @@ def store(
     companies: match.CompanyMatcher,
 ) -> Stored:
     """Store one item (caller holds the transaction)."""
-    raw = replace(raw, title=clean(raw.title), snippet=snippet(raw.snippet))  # every path
+    raw = replace(
+        raw, title=clean(raw.title), snippet=snippet(raw.snippet), url=web_url(raw.url)
+    )  # fmt: skip  (every path)
     g = grade(raw, cfg)
     ts = iso(now)
     item_id = find_duplicate(engine, raw, now)

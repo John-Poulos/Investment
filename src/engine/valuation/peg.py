@@ -1,6 +1,7 @@
 """Forward P/E and R6 PEG (M08 Part 2; D-M08-4, -5, rule 6).
 
-- `val_pe_fwd` (D32 standard row): close ÷ FY1 consensus EPS, "vendor basis (non-GAAP)";
+- `val_pe_fwd` (D32 standard row): close ÷ FY1 consensus EPS, "vendor basis (non-GAAP)",
+  the EPS put on the share basis of the close by the splits since the snapshot (D-M08-24);
   FY1 EPS ≤ 0 → `not_meaningful`; MSTR keeps its value with `fair_value_earnings`
   (D-M08-7).
 - `peg` = forward P/E ÷ (100 × g), g = FY2 ÷ FY1 consensus − 1, all on the vendor basis.
@@ -34,8 +35,24 @@ ORDER = (
 )
 
 
+def split_basis(k, snapshot_day: str, close_day: str) -> tuple[float, str]:
+    """(shares today per snapshot share, text): the splits between the snapshot and the
+    close. The vendor's EPS is taken as stated on the snapshot day's share basis; a close
+    older than the snapshot (the live tab) undoes the splits in between."""
+    if close_day >= snapshot_day:
+        f, seen = k.factor(snapshot_day, close_day)
+        return f, f" ÷ {f:g} (split {', '.join(seen)})" if seen else ""
+    f, seen = k.factor(close_day, snapshot_day)
+    return 1 / f, f" × {f:g} (undoing split {', '.join(seen)})" if seen else ""
+
+
 def forward_pe(
-    close: float | None, fy1: Horizon | None, *, treasury: bool, sources: list[Source]
+    close: float | None,
+    fy1: Horizon | None,
+    *,
+    treasury: bool,
+    sources: list[Source],
+    split: tuple[float, str] = (1.0, ""),
 ) -> Measure:
     m = Measure("val_pe_fwd", sources=list(sources))
     if close is None:
@@ -44,9 +61,9 @@ def forward_pe(
     if fy1 is None or fy1.avg is None:
         m.missing = "no FY1 consensus EPS in the snapshot"
         return m
-    eps = fy1.avg
+    eps = fy1.avg / split[0]
     m.detail = (
-        f"close ${close:,.2f} ÷ FY1 {fy1.row.period_end} consensus EPS {eps:.4f} "
+        f"close ${close:,.2f} ÷ FY1 {fy1.row.period_end} consensus EPS {fy1.avg:.4f}{split[1]} "
         "(vendor basis, non-GAAP)"
     )
     if eps <= 0:
