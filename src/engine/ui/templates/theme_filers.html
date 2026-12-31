@@ -11,7 +11,7 @@
     <tr>
       <td>{{ f.entity or '—' }} <span class="muted">{{ f.cik or '' }}</span></td>
       <td>{{ f.form or '—' }}</td><td>{{ f.file_date or '—' }}</td>
-      <td>{% if f.accession in readable %}<a href="/doc/{{ f.accession }}">read</a> · {% endif %}{% if f.url %}<a href="{{ f.url }}" target="_blank" rel="noopener">SEC</a>{% endif %} <span class="muted">{{ f.filename }}</span></td>
+      <td>{% if f.accession in readable %}<a href="/doc/{{ f.accession }}">read</a> · {% endif %}{% if f.url | web_url %}<a href="{{ f.url }}" target="_blank" rel="noopener">SEC</a>{% endif %} <span class="muted">{{ f.filename }}</span></td>
     </tr>
     {% endfor %}
   </table>
