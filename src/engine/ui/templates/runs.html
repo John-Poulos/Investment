@@ -69,10 +69,10 @@
     <tr><th>Run</th><th>Trigger</th><th>Started</th><th>Finished</th><th>Status</th><th class="num">Companies</th><th>Error</th></tr>
     {% for r in rc.runs %}
     <tr><td>{{ r.run_id }}</td><td class="muted">{{ r.trigger }}</td><td>{{ r.started_at[:16] | replace('T', ' ') }}</td><td>{{ (r.finished_at or '—')[:16] | replace('T', ' ') }}</td>
-      <td class="{% if r.status == 'failed' %}sev-high{% elif r.status == 'partial' %}sev-medium{% endif %}">{{ r.status }}</td><td class="num">{{ r.companies if r.companies is not none else '—' }}</td><td class="muted">{{ r.error or '' }}</td></tr>
+      <td class="{% if r.status == 'failed' %}sev-high{% elif r.status == 'partial' %}sev-medium{% endif %}">{{ r.status }}</td><td class="num">{{ r.companies if r.companies is not none else '—' }}</td><td class="muted">{{ r.error or r.steps_note }}</td></tr>
     {% endfor %}
   </table>
-  <p class="note">Full reports: logs\refresh_&lt;timestamp&gt;.txt (they include the Tiingo price step).</p>
+  <p class="note">Full reports: logs\refresh_&lt;timestamp&gt;.txt (they include every later step).</p>
   {% else %}<p class="empty">No nightly run recorded yet.</p>{% endif %}
 
   <h2 style="margin-top:16px">Guidance scans</h2>

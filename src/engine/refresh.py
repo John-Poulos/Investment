@@ -239,6 +239,7 @@ class RunReport:
     written_off: list[str] = field(default_factory=list)  # no index after 30 days
     retrying: list[str] = field(default_factory=list)  # filings whose step failed, kept
     given_up: list[str] = field(default_factory=list)  # filings that failed for 30 days
+    steps: list[dict[str, str]] = field(default_factory=list)  # the passes after the SEC part
 
     def to_json(self) -> str:
         return json.dumps(
@@ -247,6 +248,17 @@ class RunReport:
 
 
 def _start(engine: sqlite3.Connection, trigger: str, now: datetime) -> int:
+    """New `refresh_run` row. The caller holds the refresh lock, so a row still marked
+    running belongs to a process that ended without finishing: say so."""
+    for r in engine.execute("SELECT run_id, report FROM refresh_run WHERE status = 'running'"
+                            ).fetchall():  # fmt: skip
+        steps = json.loads(r["report"]).get("steps") if r["report"] else None
+        where = f"after {steps[-1]['step']}" if steps else (
+            "after the SEC part" if r["report"] else "in the SEC part")  # fmt: skip
+        engine.execute(
+            "UPDATE refresh_run SET status = 'failed', error = ? WHERE run_id = ?",
+            (f"interrupted: the process ended {where}", r["run_id"]),
+        )
     run_id = engine.execute(
         "INSERT INTO refresh_run (trigger, started_at, status) VALUES (?, ?, 'running')",
         (trigger, iso(now)),
@@ -580,7 +592,10 @@ def run_refresh(
     now: datetime,
     *,
     trigger: str = "manual",
+    steps_follow: bool = False,
 ) -> RunReport:
+    """The SEC part of a run. With `steps_follow` the stored row stays `running` until the
+    caller has done the later passes and calls `finish_run` (D-SEC-35)."""
     run_id = _start(engine, trigger, now)
     report = RunReport(run_id, trigger, iso(now))
     try:
@@ -679,13 +694,24 @@ def run_refresh(
         report.status, report.error = "partial", f"stopped by SEC throttle: {exc}"
     except Exception as exc:  # recorded, then re-raised for the log
         report.status, report.error = "failed", f"{type(exc).__name__}: {exc}"
-        _finish(engine, report, now)
+        finish_run(engine, report, now)
         raise
-    _finish(engine, report, now)
+    if steps_follow:
+        store_progress(engine, report)
+    else:
+        finish_run(engine, report, now)
     return report
 
 
-def _finish(engine: sqlite3.Connection, report: RunReport, now: datetime) -> None:
+def store_progress(engine: sqlite3.Connection, report: RunReport) -> None:
+    """Store the report so far; the row stays `running`."""
+    engine.execute(
+        "UPDATE refresh_run SET days = ?, companies = ?, report = ? WHERE run_id = ?",
+        (json.dumps(report.days), len(report.companies), report.to_json(), report.run_id),
+    )
+
+
+def finish_run(engine: sqlite3.Connection, report: RunReport, now: datetime) -> None:
     report.finished_at = iso(max(now, datetime.now(now.tzinfo)) if now.tzinfo else now)
     engine.execute(
         "UPDATE refresh_run SET finished_at = ?, status = ?, days = ?, companies = ?, "
@@ -706,9 +732,11 @@ def last_success(engine: sqlite3.Connection) -> str | None:
 
 
 def format_report(report: RunReport) -> str:
+    done = (f"finished {report.finished_at}  status {report.status}" if report.finished_at
+            else f"status running (SEC part {report.status})")  # fmt: skip
     lines = [
         f"Nightly SEC refresh — run {report.run_id} ({report.trigger})",
-        f"started {report.started_at}  finished {report.finished_at}  status {report.status}",
+        f"started {report.started_at}  {done}",
     ]
     if report.error:
         lines.append(f"ERROR: {report.error}")
