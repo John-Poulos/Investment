@@ -89,6 +89,7 @@ class Cover:
 @dataclass
 class Report13F:
     read: int = 0
+    reread: int = 0  # of these: stored as read without their quarter (AUD-45)
     rows: int = 0
     automatic: int = 0
     held: int = 0
@@ -103,6 +104,11 @@ class Report13F:
             f"stored automatically, {self.held} held for a check, {self.unresolved} issuer(s) "
             "not resolved"
             + (f"; {self.re_resolved} earlier row(s) resolved now" if self.re_resolved else "")
+            + (
+                f"; {self.reread} filing(s) re-read to fill in a lost quarter"
+                if self.reread
+                else ""
+            )
         ]
         return out + [f"  problem: {p}" for p in self.problems]
 
@@ -199,13 +205,20 @@ def _xml(index: list[IndexDoc], doc_type: str) -> IndexDoc | None:
     )
 
 
+NO_COVER = "no XML cover page (paper or text)"
+_LOST_QUARTER = f"(period = '' AND status != 'failed' AND coalesce(detail, '') != '{NO_COVER}')"
+
+
 def due(engine: sqlite3.Connection, cik: str, now: datetime) -> list[sqlite3.Row]:
-    """13F filings of the last 8 quarters not read yet (failed reads retried), oldest first."""
+    """13F filings of the last 8 quarters not read yet, oldest first. Failed reads are retried;
+    so is a filing stored as read without its quarter (a failed read followed by a good one
+    lost it before AUD-45). A paper or text filing has no XML cover, so no quarter: left."""
     since = (now.date() - timedelta(days=92 * QUARTERS + 50)).isoformat()
     return engine.execute(
         "SELECT f.accession, f.form, f.filed FROM filing f JOIN filing_cik c ON c.accession = "
         "f.accession WHERE c.cik = ? AND f.form IN ('13F-HR', '13F-HR/A') AND f.filed >= ? "
-        "AND f.accession NOT IN (SELECT accession FROM fin_13f WHERE status != 'failed') "
+        "AND f.accession NOT IN (SELECT accession FROM fin_13f WHERE status != 'failed' AND "
+        f"NOT {_LOST_QUARTER}) "
         "ORDER BY f.filed, f.accession",
         (cik, since),
     ).fetchall()
@@ -238,7 +251,7 @@ def read_filing(
         return True
     cover_doc, table_doc = _xml(idx.data, f["form"]), _xml(idx.data, "INFORMATION TABLE")
     if cover_doc is None:
-        _record(engine, cik, f, None, 1, "no_table", "no XML cover page (paper or text)", now)
+        _record(engine, cik, f, None, 1, "no_table", NO_COVER, now)
         return True
     cov = client.get_bytes(cover_doc.url, ttl_s=DOC_TTL_S)
     if not isinstance(cov, Ok):
@@ -259,6 +272,9 @@ def read_filing(
         except ET.ParseError as e:
             _record(engine, cik, f, cover, scale, "failed", f"table unreadable: {e}", now)
             return True
+    lost = engine.execute(
+        f"SELECT 1 FROM fin_13f WHERE accession = ? AND {_LOST_QUARTER}", (f["accession"],)
+    ).fetchone()
     row_sum = sum(r.value for r in rows)
     total = cover.value_total * scale if cover.value_total is not None else None
     sum_ok = total is None or abs(row_sum - total) <= max(scale, 0.001 * total)
@@ -274,6 +290,7 @@ def read_filing(
         row_sum=row_sum,
     )
     rep.read += 1
+    rep.reread += lost is not None
     store_rows(engine, cik, f, cover, rows, names, now, rep, sum_ok, keep=keep)
     return True
 
@@ -298,11 +315,16 @@ def _record(
     now,
     row_sum: float | None = None,
 ) -> None:
+    """One row per filing. A later read replaces every field of an earlier failed one; a read
+    that never reached the cover page only updates the status (AUD-45)."""
+    fields = ["status", "detail", "read_at"]
+    if cover is not None:
+        fields += ["period", "amend_type", "scale", "entries", "value_total", "row_sum"]
     engine.execute(
         "INSERT INTO fin_13f (accession, filer_cik, form, period, filed, amend_type, scale, "
         "entries, value_total, row_sum, status, detail, read_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (accession) DO UPDATE SET "
-        "status = excluded.status, detail = excluded.detail, read_at = excluded.read_at",
+        + ", ".join(f"{c} = excluded.{c}" for c in fields),
         (
             f["accession"],
             cik,

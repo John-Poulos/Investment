@@ -16,6 +16,11 @@ Shown actual (D-M02-32): a recipe that agrees with a stated actual within 1% is
 stated figure is shown with the recipe and the gap beside it (a gap on an exact recipe
 also raises an `m02_capex_gap` review item); with no statement the recipe stands with
 its label; with no recipe value the stated figure stands alone. Missing stays missing.
+
+A guide stored without a clause (D-M02-68, AUD-34) is compared on the company's own stated
+figure for that period when there is one; else on the nearest clause the company stated in
+another guide or actual; else on PP&E only when its stated capex equals PP&E payments in some
+period; else it is not scored (`guide_definition`).
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ import re
 import sqlite3
 import tomllib
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -223,10 +229,60 @@ def actual_for(
     gap = (rv.value - st.value) / st.value
     if abs(gap) <= TOLERANCE and not rv.approximate:
         return Actual(label, rv.value, "recipe", "reconciled", rv, st, gap)
-    if not rv.approximate and abs(gap) > MISREAD:
+    # a period taken from the call is an inference: far off even an approximate recipe, doubt it
+    if abs(gap) > MISREAD and (not rv.approximate or st.period_how == "call quarter"):
         return Actual(label, rv.value, "recipe", "doubtful statement", rv, st, gap)
     status = "approximate" if rv.approximate else "gap"
     return Actual(label, st.value, "stated", status, rv, st, gap)
+
+
+NO_DEFINITION = "capex definition not stated by the company"
+
+
+@dataclass(frozen=True)
+class Definition:
+    """The definition a guide is compared on: its clause (None = PP&E payments), where a
+    clause it did not state itself came from, or why it cannot be scored."""
+
+    clause: str | None
+    source: str = ""
+    unscored: str = ""
+
+
+def nearest_clause(engine: sqlite3.Connection, cik: str, on: str) -> tuple[str, str] | None:
+    """(clause, date stated) nearest in time to `on`, from the company's capex guides and
+    stated actuals; the earlier one on a tie."""
+    rows = engine.execute(
+        "SELECT clause, substr(stated_on, 1, 10) AS d FROM guidance WHERE cik = ? AND "
+        "metric = 'capex' AND clause IS NOT NULL UNION SELECT clause, substr(stated_on, 1, 10) "
+        "FROM capex_stated WHERE cik = ? AND clause IS NOT NULL ORDER BY 2, 1",
+        (cik, cik),
+    ).fetchall()
+    day = date.fromisoformat(on[:10])
+    best = min(rows, key=lambda r: abs((date.fromisoformat(r[1]) - day).days), default=None)
+    return (best[0], best[1]) if best else None
+
+
+def guide_definition(
+    book: Book,
+    period: str,
+    clause: str | None,
+    stated_on: str,
+    override: dict[str, Any] | None,
+    stated: dict[str, StatedRow],
+) -> Definition:
+    """Which definition an ended guide is compared on (D-M02-68)."""
+    if clause or override:
+        return Definition(clause)
+    own = actual_for(book, period, None, None, stated)
+    if own.stated is not None and own.status in ("reconciled", "gap", "stated only"):
+        return Definition(None)  # the company's own figure for the period is the actual
+    near = nearest_clause(book.engine, book.cik, stated_on)
+    if near is not None:
+        return Definition(near[0], f'definition from {near[1]}: "{near[0]}"')
+    if any(actual_for(book, p, None, None, stated).status == "reconciled" for p in stated):
+        return Definition(None)
+    return Definition(None, unscored=NO_DEFINITION)
 
 
 def overrides_by_cik(engine: sqlite3.Connection, path: Path = DEFINITIONS) -> dict[str, dict]:

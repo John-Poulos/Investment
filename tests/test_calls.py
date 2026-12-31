@@ -745,3 +745,36 @@ def test_release_period_is_never_the_quarter_just_reported(dbs, clock):
     cd = CallDoc("AV-XCLD-2026Q4", "transcript.txt", CIK, "XCLD", "FY2026 Q4", "alpha_vantage",
                  "transcript", RELEASE, "2026-07-29")  # fmt: skip
     assert release_period(engine, cd, item).period == "FY2027"  # carried period kept
+
+
+def test_keep_other_on_a_call_survives_forced_rescans(loaded, clock):
+    """AUD-23 for call documents, new answers and answers the old code stored alike."""
+    from engine import review
+
+    engine, corpus, *_ = loaded
+    text = corpus.execute(
+        "SELECT text FROM document WHERE accession = 'AV-XCLD-2026Q4'"
+    ).fetchone()[0]
+    first = "For calendar year 2026 we expect CapEx of about $50 billion."
+    second = "For calendar year 2026 we expect CapEx of about $60 billion."
+    new = text.replace(CFO, (first + " " + second).ljust(len(CFO)))
+    assert len(new) == len(text)
+    corpus.execute("UPDATE document SET text = ? WHERE accession = 'AV-XCLD-2026Q4'", (new,))
+    scan_calls(engine, corpus, clock.now(), force=True)
+    it = next(i for i in review.items(engine) if i.kind == "guidance_conflict")
+    review.keep_other(engine, corpus, it.item_id, "", "owner", clock.now())
+
+    def capex():
+        return [
+            tuple(r)
+            for r in engine.execute(
+                "SELECT low, source FROM guidance WHERE accession = 'AV-XCLD-2026Q4' "
+                "AND metric = 'capex' AND period = 'CY2026'"
+            )
+        ]
+
+    scan_calls(engine, corpus, clock.now(), force=True)
+    assert capex() == [(60e9, "owner")]
+    engine.execute("UPDATE guidance SET source = 'sentence' WHERE source = 'owner'")
+    scans = scan_calls(engine, corpus, clock.now(), force=True)
+    assert capex() == [(60e9, "owner")] and sum(s.kept_other for s in scans) == 1

@@ -29,7 +29,7 @@ from datetime import date
 from engine.guidance.changes import changes_for
 from engine.guidance.parse import CAPEX_WORDS, find_periods
 from engine.guidance.sources import stated_prefix
-from engine.moneyflow.actuals import Actual, Book, actual_for
+from engine.moneyflow.actuals import Actual, Book, actual_for, guide_definition
 from engine.moneyflow.periods import calendar_quarters_present, span_of
 from engine.moneyflow.stated import stated_for
 
@@ -69,6 +69,7 @@ class GuidedLine:
     freshness: Freshness
     ended: bool
     actual: Actual | None  # after the period ends: guided vs actual
+    unscored: str = ""  # ended, but the guide's capex definition is unknown (D-M02-68)
 
     @property
     def ranked(self) -> bool:
@@ -308,7 +309,10 @@ def guided_lines(
         low = float(r["low"]) if r["low"] is not None else None
         high = float(r["high"]) if r["high"] is not None else None
         prev = _prev_label(period)
-        base = actual_for(book, prev, r["clause"], override, stated) if prev else None
+        base = None
+        if prev:  # the base year on the guide's definition, as the actual below (D-M02-68)
+            on = guide_definition(book, prev, r["clause"], r["stated_on"], override, stated)
+            base = actual_for(book, prev, on.clause, override, stated)
         comparable = None
         if base is None or base.shown is None:
             comparable = "no base year"
@@ -320,6 +324,11 @@ def guided_lines(
         gl, gh, gm = _growth(base.shown if base else None, low, high)
         change = changes.get((period, r["accession"]))
         is_ended = _ended(period, book.fye, today)
+        definition = (
+            guide_definition(book, period, r["clause"], r["stated_on"], override, stated)
+            if is_ended
+            else None
+        )
         out.append(
             GuidedLine(
                 cik=cik,
@@ -349,9 +358,10 @@ def guided_lines(
                     else freshness(engine, cik, period, today, corpus, change)
                 ),
                 ended=is_ended,
-                actual=actual_for(book, period, r["clause"], override, stated)
-                if is_ended
+                actual=actual_for(book, period, definition.clause, override, stated)
+                if definition
                 else None,
+                unscored=definition.unscored if definition else "",
             )
         )
     return sorted(out, key=lambda g: (g.ended, g.period))
@@ -372,6 +382,8 @@ def guided_vs_actual(line: GuidedLine) -> str | None:
     a = line.actual
     if not line.ended or a is None or a.shown is None or line.low is None:
         return None
+    if line.unscored:
+        return f"not scored: {line.unscored}"
     if line.bound == "floor":
         return "within guidance (≥ floor)" if a.shown >= line.low else "below the floor"
     if line.bound == "ceiling":

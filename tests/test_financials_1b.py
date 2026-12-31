@@ -977,8 +977,10 @@ def test_capex_guide_scored_only_on_an_exact_recipe(dbs):
     assert (got["FY2026"].outcome, got["FY2026"].state) == (
         "unscored", f"capex recipe approximate ({clause})")  # fmt: skip
     assert got["FY2026"].actual == 35_802 * M  # still shown
-    assert (got["FY2025"].outcome, got["FY2025"].state) == ("miss", "below the floor")  # exact
-    assert (rec.hits, rec.misses) == (0, 1)
+    # stated without its definition: the nearest known clause applies, never plain PP&E (AUD-34)
+    assert (got["FY2025"].outcome, got["FY2025"].state) == (
+        "unscored", f"capex recipe approximate ({clause})")  # fmt: skip
+    assert (rec.hits, rec.misses) == (0, 0)
 
 
 def _row(metric, kind, low, high, bound=None):

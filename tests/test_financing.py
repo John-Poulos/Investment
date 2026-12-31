@@ -18,6 +18,7 @@ from engine.sec.documents import filing_folder
 from engine.store.db import open_db
 from engine.supply import aliases
 from engine.supply import links as supply_links
+from engine.themes import proposals
 from tests.conftest import FakeTransport
 from tests.test_ui import client  # noqa: F401  (fixture)
 
@@ -683,13 +684,88 @@ def test_live_check_2_boilerplate_and_undirected_claims(dbs, matcher):
     )  # NVIDIA → CoreWeave
 
 
-def test_stale_waiting_alert_is_dropped(dbs):
+def test_stale_waiting_alert_expires_with_a_reason_and_can_return(dbs):
     engine, _ = dbs
     engine.execute("INSERT INTO m02_proposal (prop_key, kind, reason, payload, status, first_seen_at, "
                    "last_seen_at) VALUES ('m02_fin_alert:0000789019:dso:2026-06-30', 'm02_fin_alert', "
-                   "'old rule', '{}', 'overflow', 'n', 'n')")  # fmt: skip
-    assert credit.queue_alerts(engine, {}, NOW) == 0
-    assert engine.execute("SELECT count(*) FROM m02_proposal").fetchone()[0] == 0
+                   "'old rule', '{}', 'overflow', '2026-10-05T00:00:00Z', 'n')")  # fmt: skip
+
+    def status():
+        return engine.execute("SELECT status FROM m02_proposal").fetchone()[0]
+
+    assert credit.queue_alerts(engine, {}, NOW) == 0 and status() == "overflow"  # not in this run
+    expired = []
+    slots = proposals.queued_this_week(engine, NOW)
+    assert credit.queue_alerts(engine, {"MSFT": "0000789019"}, NOW, expired) == 0
+    assert expired == ["old rule — the alert no longer holds on the stored figures"]
+    it = review.items(engine, open_only=False)[0]
+    assert (it.resolution, it.resolved_by, it.reason) == ("expired", "engine", "old rule")
+    assert proposals.queued_this_week(engine, NOW) == slots and proposals.overflow(engine) == []
+    assert credit.queue_alerts(engine, {"MSFT": "0000789019"}, NOW) == 0  # once only
+    assert len(review.items(engine, open_only=False)) == 1
+
+
+def test_expired_alert_that_holds_again_waits_again(dbs, monkeypatch):
+    engine, _ = dbs
+    s = credit.Series("dso", "DSO", "days", obs=[credit.Obs("2026-06-30", 60.0)], alert="rose")
+    monkeypatch.setattr(credit, "company_series", lambda e, c: [s])
+    monkeypatch.setattr(proposals, "WEEKLY_CAP", 0)
+    msft = {"MSFT": "0000789019"}
+    assert credit.queue_alerts(engine, msft, NOW) == 1
+    s.alert = None
+    credit.queue_alerts(engine, msft, NOW)
+    assert proposals.overflow(engine) == []
+    s.alert = "rose"
+    credit.queue_alerts(engine, msft, NOW)
+    assert len(proposals.overflow(engine)) == 1
+    s.obs.append(credit.Obs("2026-09-30", 50.0))
+    s.alert = None
+    expired = []
+    credit.queue_alerts(engine, msft, NOW, expired)
+    assert "newer quarter (2026-09-30)" in expired[0]
+
+
+def _one_13f(engine, make_client, *, fail_table):
+    acc = "0001045810-26-000065"
+    if not engine.execute("SELECT 1 FROM filing WHERE accession = ?", (acc,)).fetchone():
+        _filing(engine, acc, NVDA, "13F-HR", "2026-08-14")
+    routes = _13f_routes(
+        acc,
+        COVER.replace(b"{period}", b"06-30-2026").replace(b"{total}", b"1000"),
+        _table([("INTEL CORP", "458140100", 1000, 100)]),
+    )
+    if fail_table:  # the cover page itself fails: nothing is known about the filing
+        url = next(u for u in routes if u.endswith("primary_doc.xml"))
+        routes[url] = [Response(200, b"<broken", {})]
+    rep = thirteenf.Report13F()
+    thirteenf.run(make_client(FakeTransport(routes), cached=False), engine, [NVDA], NOW, rep)
+    return rep, engine.execute("SELECT * FROM fin_13f WHERE accession = ?", (acc,)).fetchone()
+
+
+def test_13f_read_after_a_failure_keeps_its_quarter(dbs, matcher, make_client):
+    engine, _ = dbs
+    _, row = _one_13f(engine, make_client, fail_table=True)
+    assert (row["status"], row["period"]) == ("failed", "")
+    rep, row = _one_13f(engine, make_client, fail_table=False)
+    assert (row["status"], row["period"], row["entries"], row["row_sum"]) == (
+        "read", "2026-06-30", 3, 1000)  # fmt: skip
+    assert (rep.read, rep.reread) == (1, 0)
+    assert list(thirteenf.current(engine, NVDA)) == ["2026-06-30"]
+
+
+def test_13f_stored_without_its_quarter_is_read_again_once(dbs, matcher, make_client):
+    engine, _ = dbs
+    _one_13f(engine, make_client, fail_table=False)
+    engine.execute("UPDATE fin_13f SET period = '', entries = NULL")  # as the old code left it
+    engine.execute("UPDATE fin_holding SET status = 'wrong'")  # an owner decision
+    rep, row = _one_13f(engine, make_client, fail_table=False)
+    assert (rep.reread, row["period"], row["entries"]) == (1, "2026-06-30", 3)
+    assert "re-read to fill in a lost quarter" in rep.lines()[0]
+    assert [r[0] for r in engine.execute("SELECT status FROM fin_holding")] == ["wrong"]
+    assert thirteenf.due(engine, NVDA, NOW) == []
+    engine.execute("UPDATE fin_13f SET period = '', status = 'no_table', detail = ?",
+                   (thirteenf.NO_COVER,))  # fmt: skip
+    assert thirteenf.due(engine, NVDA, NOW) == []  # a paper filing has no quarter to find
 
 
 def test_live_check_3_legal_verb_xbox_clause_and_filer_name(matcher):

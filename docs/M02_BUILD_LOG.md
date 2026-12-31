@@ -216,6 +216,11 @@ Worked example (illustrative): "quantum computing" in 6 months: 3 rules/notices 
 Cases: phrase in the title; in the abstract; only in the body.
 Options: **1 (recommended)** keep storing all, mark "phrase in title/abstract" and show those first, body-only matches collapsed · 2 store only title/abstract matches · 3 keep as built.
 
+### Audit fixes (2026-12-31, D-M02-65…70, D-SRCH-22)
+- Built: AUD-21, -23, -24, -32, -33, -34, -45, -47, -49. Parsers `guidance-10` and `stated-2`: the next refresh re-reads every stored release and call once (local, 0 SEC requests); "keep other" answers are protected before each document's rows are cleared.
+- Check in that refresh's report: "earlier 'keep other' answers made permanent", "dated by the call's own quarter", "waiting alert(s) expired unseen", "re-read to fill in a lost quarter"; then MSFT FY2026 Q4 and META FY2024 capex on the Money flow tab, and new `guidance_unparsed` items.
+- Not changed: news slot in the weekly cap (AUD-46, owner question); a `keep_other` answer cannot be reopened (D-UI-15), only marked wrong.
+
 ### Phrase mining and tests (D-M02-8)
 - Corpus n-gram counts per year over stored passages (`search/passages.py` output); flag rising 2–3-grams; drop stop-phrases and boilerplate (forward-looking-statement text, D-SRCH-20).
 - EFTS breadth per phrase via `fulltext.count_by_window` (distinct companies need all hits fetched; EFTS aggregations return only top ~30 entities — live probe at build).

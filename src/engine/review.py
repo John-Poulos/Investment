@@ -6,7 +6,7 @@ Every action closes the item with who, when, the action and the owner's note
 - guidance_unparsed: enter the guidance by hand (stored as source 'owner' with the
   same sentence as its quote; survives re-scans) or dismiss.
 - guidance_conflict: keep the stored value, keep the other one (re-parsed from the
-  stored document), or dismiss.
+  stored document, stored as an owner row that survives re-scans), or dismiss.
 - llm_rejected: acknowledge (rejected output never becomes fact).
 - ticker_map_hold: approve (the next nightly run applies SEC's ticker files with
   force; approval valid 7 days) or keep the stored map.
@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -31,10 +31,10 @@ from typing import Any
 from engine.financials import queue as m04_queue
 from engine.guidance import labels
 from engine.guidance.calls import anchor_of, management_turns
-from engine.guidance.ledger import TAX_RATE_SANE, Release, _insert
+from engine.guidance.ledger import TAX_RATE_SANE, Release, _insert, conflict_key, other_item
 from engine.guidance.parse import METRICS, parse_call, parse_release
 from engine.guidance.sources import default_grade, origin_of
-from engine.llm.verify import numbers, scaled_forms
+from engine.llm.verify import states_value
 from engine.moat import verdict as m06_verdict
 from engine.sec.client import iso
 from engine.sec.identity import APPROVAL_STATE
@@ -580,11 +580,10 @@ def store_owner_row(
         "SELECT filed FROM guidance_scan WHERE accession = ? AND filename = ?",
         (accession, filename),
     ).fetchone()
-    in_quote = numbers(quote)
     warnings = [
         f"{v.normalize():f} does not appear in the sentence (in raw, millions or billions form)"
         for v in sorted({low, high})
-        if not (scaled_forms([v]) & in_quote)
+        if not states_value(quote, v)
     ]
     flag = reason = None
     lo, hi = TAX_RATE_SANE
@@ -636,14 +635,6 @@ def store_owner_row(
 # --- guidance_conflict: keep the other value ---------------------------------------------
 
 
-def _conflict_key(it: ReviewItem) -> tuple[str, str, str]:
-    if "key" in it.payload:
-        m, b, per = it.payload["key"]
-        return m, b, per
-    head = it.reason.split(":")[0].split()  # "<metric> <basis> <period ...>: two different values"
-    return head[0], head[1], " ".join(head[2:])
-
-
 def keep_other(
     engine: sqlite3.Connection,
     corpus: sqlite3.Connection,
@@ -652,19 +643,20 @@ def keep_other(
     by: str,
     now: datetime,
 ) -> None:
+    """Replace the kept value by the other one, as an owner row: later scans never revert it
+    (D-M02-65, audit fix AUD-23)."""
     it = _open(engine, item_id, ("guidance_conflict",))
     p = it.payload
     if p.get("cross"):
         raise ReviewError("The release value stands when a call differs (D-M02-20); dismiss "
                           "this item, or note why the call should win.")  # fmt: skip
-    key = _conflict_key(it)
+    key = conflict_key(it.payload, it.reason)
     doc = corpus.execute(
         "SELECT doc_id, text, sha256 FROM document WHERE accession = ? AND filename = ?",
         (p["accession"], p["filename"]),
     ).fetchone()
     if doc is None:
         raise ReviewError("The source document is no longer stored.")
-    other_start = p["other_offsets"][0]
     if origin_of(p["accession"]) == "release":
         parsed = parse_release(doc["text"])
     else:
@@ -672,12 +664,8 @@ def keep_other(
                             "filename = ?", (p["accession"], p["filename"])).fetchone()  # fmt: skip
         turns = management_turns(corpus, doc["doc_id"], doc["text"])
         parsed = parse_call(doc["text"], turns, anchor_of(cd["quarter"]) if cd else None)
-    match = [
-        i
-        for i in parsed.items
-        if i.quote_start == other_start and (i.metric, i.basis, i.period) == key
-    ]
-    if not match:
+    other = other_item(parsed.items, key, p)
+    if other is None:
         raise ReviewError("The other value could not be found again in the stored document.")
     filed = engine.execute(
         "SELECT filed FROM guidance_scan WHERE accession = ? AND filename = ?",
@@ -692,7 +680,8 @@ def keep_other(
             "basis = ? AND period = ?",
             (p["accession"], p["filename"], *key),
         )
-        _insert(engine, release, doc["text"], doc["sha256"], match[0], iso(now))
+        _insert(engine, release, doc["text"], doc["sha256"],
+                replace(other, source="owner"), iso(now))  # fmt: skip
         _close(engine, item_id, "keep_other", note, by, now)
         engine.execute("COMMIT")
     except Exception:

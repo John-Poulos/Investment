@@ -23,7 +23,7 @@ from engine.guidance.changes import Change, changes_for
 from engine.guidance.parse import METRICS
 from engine.guidance.sources import origin_of
 from engine.llm.runs import Citation, Observation, Request
-from engine.llm.verify import quote_found, unsupported_numbers
+from engine.llm.verify import quote_found, unsupported_numbers, wrong_direction
 
 # the "next passage" is often only legal boilerplate; it is not sent (saves tokens)
 _BOILERPLATE = re.compile(r"\s*(?:\S+\s+){0,12}?(?:contains )?forward-looking statements", re.I)
@@ -285,6 +285,10 @@ def _check(
                     problems.append(
                         "numbers not in quotes or change: " + ", ".join(sorted(map(str, bad)))
                     )
+                if wrong_direction(
+                    claim, c.kind, (c.prev_low, c.prev_high), (c.new_low, c.new_high)
+                ):
+                    problems.append(f"direction differs from the change ({c.kind})")
             out.append(
                 Observation(subject, claim, not problems, "; ".join(problems) or None, tuple(cites))
             )
