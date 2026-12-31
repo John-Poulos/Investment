@@ -30,8 +30,11 @@ from engine.guidance.ledger import (
     _consistent,
     _insert,
     _insert_direction,
+    _owner_row,
     _past_full_year,
     _review,
+    protect_kept_other,
+    restore_kept_other,
 )
 from engine.guidance.parse import (
     PARSER_VERSION,
@@ -78,6 +81,7 @@ class CallScan:
     skipped: int = 0
     conflicts: int = 0
     matched: int = 0
+    kept_other: int = 0  # earlier "keep other" answers made permanent in this scan
 
 
 def call_documents(engine: sqlite3.Connection, cik: str | None = None) -> list[CallDoc]:
@@ -224,9 +228,11 @@ def scan_call(
 
     engine.execute("BEGIN")
     try:
+        wrong = wrong_keys(engine, cd.accession, cd.filename)
+        kept_other = protect_kept_other(engine, rel, wrong)
         _clear(engine, rel)
         store_skips(engine, cd.cik, cd.accession, cd.filename, parsed)
-        wrong = wrong_keys(engine, cd.accession, cd.filename)
+        kept_other += restore_kept_other(engine, rel, text, sha, parsed.items, wrong, at)
         kept: dict[tuple[str, str, str], Item] = {}
         conflicts = matched = past = 0
         for item in parsed.items:
@@ -242,11 +248,7 @@ def scan_call(
                          "offsets": [item.quote_start, item.quote_end]}, at)  # fmt: skip
                 continue
             key = (item.metric, item.basis, item.period)
-            if engine.execute(
-                "SELECT 1 FROM guidance WHERE accession = ? AND filename = ? AND metric = ? "
-                "AND basis = ? AND period = ? AND source = 'owner'",
-                (cd.accession, cd.filename, *key),
-            ).fetchone():
+            if _owner_row(engine, rel, key):
                 continue
             first = kept.get(key)
             if first is not None:
@@ -334,7 +336,7 @@ def scan_call(
         engine.execute("ROLLBACK")
         raise
     return CallScan(cd, outcome, parsed.candidates, len(kept), directions, len(seen) + past,
-                    parsed.skipped, conflicts, matched)  # fmt: skip
+                    parsed.skipped, conflicts, matched, kept_other)  # fmt: skip
 
 
 def scan_calls(

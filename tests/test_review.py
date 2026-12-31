@@ -109,6 +109,66 @@ def test_conflict_keep_other_replaces_value(dbs):
     assert review.get(engine, it.item_id).resolution == "keep_other"
 
 
+def _revenue(engine):
+    return [
+        (r["low"], r["high"], r["source"])
+        for r in engine.execute("SELECT low, high, source FROM guidance WHERE metric = 'revenue'")
+    ]
+
+
+def test_keep_other_survives_forced_rescans(dbs):
+    engine, corpus = dbs
+    it = seeded(engine, corpus)["guidance_conflict"]
+    review.keep_other(engine, corpus, it.item_id, "", "owner", NOW)
+    for _ in range(2):
+        scan_all(engine, corpus, NOW, force=True)
+        assert _revenue(engine) == [(12e9, 13e9, "owner")]
+    assert "guidance_conflict" not in review.counts(engine)
+
+
+@pytest.mark.parametrize("reverted", [False, True])
+def test_keep_other_answered_before_the_fix_is_protected(dbs, reverted):
+    """Answers stored by the old code: the row still reads source 'sentence', or an earlier
+    forced re-scan already put the parser's first value back."""
+    engine, corpus = dbs
+    it = seeded(engine, corpus)["guidance_conflict"]
+    review.keep_other(engine, corpus, it.item_id, "", "owner", NOW)
+    engine.execute("UPDATE guidance SET source = 'sentence' WHERE metric = 'revenue'")
+    if reverted:
+        engine.execute(
+            "UPDATE guidance SET low = 10e9, high = 11e9, quote_start = ? WHERE metric = 'revenue'",
+            (it.payload["kept_offsets"][0],),
+        )
+    res = scan_all(engine, corpus, NOW, force=True)
+    assert _revenue(engine) == [(12e9, 13e9, "owner")]
+    assert sum(r.kept_other for r in res) == 1  # said in the refresh report
+    assert sum(r.kept_other for r in scan_all(engine, corpus, NOW, force=True)) == 0
+
+
+def test_keep_other_later_marked_wrong_is_not_restored(dbs):
+    engine, corpus = dbs
+    it = seeded(engine, corpus)["guidance_conflict"]
+    review.keep_other(engine, corpus, it.item_id, "", "owner", NOW)
+    gid = engine.execute("SELECT guidance_id FROM guidance WHERE metric = 'revenue'").fetchone()[0]
+    review.mark_wrong(engine, gid, "wrong_value", "", "owner", NOW)
+    scan_all(engine, corpus, NOW, force=True)
+    assert _revenue(engine) == [(10e9, 11e9, "sentence")]
+
+
+def test_lost_keep_other_answer_asks_instead_of_guessing(dbs):
+    engine, corpus = dbs
+    it = seeded(engine, corpus)["guidance_conflict"]
+    review.keep_other(engine, corpus, it.item_id, "", "owner", NOW)
+    engine.execute("DELETE FROM guidance WHERE metric = 'revenue'")
+    engine.execute(
+        "UPDATE review_queue SET payload = json_set(payload, '$.other_offsets[0]', 9999) "
+        "WHERE item_id = ?", (it.item_id,),
+    )  # fmt: skip
+    scan_all(engine, corpus, NOW, force=True)
+    assert any("keep other" in i.reason for i in review.items(engine))
+    assert _revenue(engine) == [(10e9, 11e9, "sentence")]
+
+
 def test_closing_actions_and_wrong_actions(dbs):
     engine, corpus = dbs
     items = seeded(engine, corpus)
