@@ -177,6 +177,13 @@ def test_preferred_in_temporary_equity_is_added_to_ev(dbs):
     assert "+ preferred 900M (temporary equity)" in s.ev_text
 
 
+def test_the_same_preferred_under_both_tags_is_added_once(dbs):
+    engine, _ = dbs
+    s = pref_co(engine, "0000000617", PreferredStockValue=900, **{TEMP: 900})
+    assert s.ev == pytest.approx((5000 + 300 + 900 - 200) * M)
+    assert "same amount under both tags" in s.ev_text
+
+
 def test_preferred_known_but_without_a_carrying_value_makes_ev_incomplete(dbs):
     engine, _ = dbs
     s = pref_co(engine, "0000000612", PreferredStockValue=0, DividendsPreferredStock=70)

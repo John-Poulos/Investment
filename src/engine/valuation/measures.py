@@ -257,6 +257,14 @@ def _preferred(pts: Points, end: str) -> tuple[float, str, str, str, list[Source
     out = shares is not None and float(shares.value) > 0
     paid = div is not None and float(div.value) > 0
     srcs = [_src(perm, "preferred")] if perm is not None else []
+    if tv > 0 and tv == pv:  # one line tagged twice, not two issues
+        return (
+            pv,
+            f"+ preferred {money(pv)} (same amount under both tags, added once)",
+            "",
+            "",
+            srcs,
+        )
     if tv > 0 and (pv > 0 or out or paid):
         srcs.append(_src(temp, "preferred (temporary equity)"))
         text = f"+ preferred {money(tv)} (temporary equity)"
