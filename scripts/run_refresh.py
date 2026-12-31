@@ -5,7 +5,8 @@
     uv run python scripts/run_refresh.py --if-missed --ask
         # at logon: if the last 02:00 run was missed, ask before catching up (owner choice)
 
-Writes logs/refresh_<YYYYMMDD-HHMMSS>.txt and stores the run in data/engine.db.
+Writes logs/refresh_<YYYYMMDD-HHMMSS>.txt step by step, stores the run in data/engine.db, and
+last copies engine.db to the backup folder (config/watchlist.toml `[backup]`, D-STO-41).
 Only one SEC-calling process at a time (data/refresh.lock with a heartbeat; a lock whose
 process is gone or whose heartbeat stopped is cleared, D-M02-51). The end-of-run box is
 shown after the lock is released.
@@ -17,6 +18,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import traceback
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 
@@ -399,6 +401,20 @@ def technicals_local_step(engine, report, corpus=None) -> str:
     return "\n" + "\n".join(lines) + "\n"
 
 
+def backup_step(engine, folder, config: Path) -> str:
+    """The day's checked copy of engine.db, last and under the refresh lock (D-STO-41).
+    Never fails the run."""
+    from engine.store.backup import backup_engine, settings
+
+    try:
+        dest, keep, note = settings(config, folder / "backups")
+        res = backup_engine(engine, dest, datetime.now().date(), keep)
+        lines = res.lines() + ([f"  {note}"] if note else [])
+    except Exception as e:  # must not break the run report
+        lines = [f"Backup of engine.db: error — {type(e).__name__}: {e}"]
+    return "\n" + "\n".join(lines) + "\n"
+
+
 def seasonal_step(engine, corpus, report, background: bool):
     """D-M02-51: a due seasonal pass is mined here, locally (no SEC), and a background run
     then asks Yes/No after releasing the lock. Manual runs and a pass declined today get
@@ -549,7 +565,7 @@ def m07_buy_alerts(engine) -> list[str]:
         return []
 
 
-def waiting_summary(engine) -> str | None:
+def waiting_summary(engine, report=None) -> str | None:
     """What waits for the owner after a run (D-M02-12): review items, downloads, overflow."""
     from engine.themes.proposals import overflow
 
@@ -560,9 +576,14 @@ def waiting_summary(engine) -> str | None:
     alerts = m04_event_alerts(engine)
     gate_alerts = m04_gate_alerts(engine)
     buys = m07_buy_alerts(engine)
-    if not (downloads or reviews or waiting or alerts or gate_alerts or buys):
+    from engine.refresh import behind
+
+    unread = behind(report) if report is not None else ""
+    if not (downloads or reviews or waiting or alerts or gate_alerts or buys or unread):
         return None
     parts = []
+    if unread:  # D-SEC-36: what follows may miss filings
+        parts.append(f"{unread}. Filings after that day are not in yet; the next run asks again.")
     if buys:  # M07 (M01 rule 6): every opportunistic / unclassified buy, uncapped
         parts.append("M07 insider buys (alerts):\n" + "\n".join(f"  {a}" for a in buys[:8])
                      + (f"\n  … {len(buys) - 8} more on the Insiders tab"
@@ -649,7 +670,8 @@ def main() -> int:
 
 
 def _run(args, engine, folder):
-    from engine.refresh import format_report, load_config, run_refresh
+    from engine.refresh import load_config, run_refresh
+    from engine.run_log import RunLog
     from engine.sec.client import SecClient, user_agent_from_env
     from engine.store.db import open_db
     from engine.store.http import SqliteCache, SqliteFetchLog
@@ -659,9 +681,43 @@ def _run(args, engine, folder):
                        log=SqliteFetchLog(engine))  # fmt: skip
     trigger = "missed-run prompt" if args.if_missed else (
         "scheduled" if args.scheduled else "manual")  # fmt: skip
-    report = run_refresh(client, engine, corpus, load_config(Path(args.config)),
-                         datetime.now(UTC), trigger=trigger)  # fmt: skip
+    out = ROOT / "logs" / f"refresh_{datetime.now():%Y%m%d-%H%M%S}.txt"
+    background = args.scheduled or args.if_missed
+    prep = None
+    try:
+        report = run_refresh(client, engine, corpus, load_config(Path(args.config)),
+                             datetime.now(UTC), trigger=trigger, steps_follow=True)  # fmt: skip
+    except Exception:  # the row is stored as failed; leave a report and a backup too
+        text = f"Nightly SEC refresh ({trigger}) — status failed\n\n{traceback.format_exc()}"
+        text += backup_step(engine, folder, Path(args.config))
+        out.parent.mkdir(exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+        print(text)
+        corpus.close()
+        return 1, None, None
+    log = RunLog(engine, report, out)
+    try:
+        prep = _steps(args, client, engine, corpus, report, log, background)
+    except Exception as exc:  # each step guards itself; this is the last resort
+        log.crashed(exc)
+    log.finish(datetime.now(UTC))  # before the backup, so the copy holds the finished run
+    log += backup_step(engine, folder, Path(args.config))
+    log.finish(datetime.now(UTC))
+    print(log.text())
+    print(f"Report NOT written to {out}: {log.unwritten}" if log.unwritten
+          else f"Report written to: {out}")  # fmt: skip
+    corpus.close()
+    # background runs tell the owner what waits — shown by main() after the lock is released
+    summary = waiting_summary(engine, report) if background else None
+    return (0 if report.status == "ok" else 1), summary, prep
+
+
+def _steps(args, client, engine, corpus, report, log, background):
+    """The passes after the SEC part, in order (MVP_PLAN local-step order). Returns the
+    prepared seasonal pass, if one is due."""
     calls = calls_step(engine, corpus, report)
+    log += calls
+    calls = log  # from here every `+=` stores the step and rewrites the report file
     calls += estimates_step(engine, report)  # M08 Part 2: Alpha Vantage after transcripts
     calls += money_step(client, engine, corpus, report)
     calls += supply_step(client, engine, corpus, report)
@@ -671,11 +727,11 @@ def _run(args, engine, folder):
     calls += financials_sec_step(client, engine, report, corpus)
     calls += financials_units_sec_step(client, engine, corpus, report)
     calls += managers_sec_step(client, engine, report)  # M07 Part 2: new 13F-HRs only
-    background = args.scheduled or args.if_missed
     season_text, prep = seasonal_step(engine, corpus, report, background)
     calls += season_text
     skipped = "\nPrices (Tiingo): skipped (--skip-prices)\n"
-    prices = skipped if args.skip_prices else prices_step(engine, report)
+    calls += skipped if args.skip_prices else prices_step(engine, report)
+    prices = calls
     prices += financials_local_step(engine, corpus, report)
     prices += financials_units_local_step(engine, corpus, report)
     prices += financials_gate_text_local_step(engine, corpus, report)
@@ -689,17 +745,7 @@ def _run(args, engine, folder):
     prices += managers_local_step(engine, report)  # M07 Part 2 (followed managers)
     prices += valuation_local_step(engine, report)  # M08 Part 1 after M07, before M09
     prices += technicals_local_step(engine, report, corpus)  # 6-K releases read from corpus
-    text = format_report(report) + calls + prices
-    logs = ROOT / "logs"
-    logs.mkdir(exist_ok=True)
-    out = logs / f"refresh_{datetime.now():%Y%m%d-%H%M%S}.txt"
-    out.write_text(text, encoding="utf-8")
-    print(text)
-    print(f"Report written to: {out}")
-    corpus.close()
-    # background runs tell the owner what waits — shown by main() after the lock is released
-    summary = waiting_summary(engine) if background else None
-    return (0 if report.status == "ok" else 1), summary, prep
+    return prep
 
 
 if __name__ == "__main__":

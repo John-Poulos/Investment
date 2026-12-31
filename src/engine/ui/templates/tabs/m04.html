@@ -57,7 +57,7 @@
   {% for s in v.shares %}
   <tr{% if s['status'] != 'active' %} class="muted"{% endif %}><td>{{ s['market'] }}</td><td>{{ s['period_end'] }}</td><td class="num">{{ '%.1f' | format(s['share_pct']) }}%</td>
     <td class="num">{{ s['market_size'] | num if s['market_size'] else '—' }}</td>
-    <td>{% if s['source_url'] %}<a href="{{ s['source_url'] }}" target="_blank" rel="noopener">{{ s['source'] }}</a>{% else %}{{ s['source'] }}{% endif %}{% if s['note'] %}<br><span class="muted">{{ s['note'] }}</span>{% endif %}</td>
+    <td>{% if s['source_url'] | web_url %}<a href="{{ s['source_url'] }}" target="_blank" rel="noopener">{{ s['source'] }}</a>{% else %}{{ s['source'] }}{% endif %}{% if s['note'] %}<br><span class="muted">{{ s['note'] }}</span>{% endif %}</td>
     <td>{{ s['grade'] }}</td><td>{{ s['status'] }}{% if s['withdrawn_at'] %} {{ s['withdrawn_at'][:10] }}{% endif %}<br><span class="muted">{{ s['entered_by'] }} {{ s['entered_at'][:10] }}</span></td>
     <td>{% if viewer.is_owner and s['status'] == 'active' %}<form method="post" action="/m04/share/{{ ticker }}/{{ s['share_id'] }}/withdraw"><button class="btn" type="submit">Withdraw</button></form>{% endif %}</td></tr>
   {% endfor %}

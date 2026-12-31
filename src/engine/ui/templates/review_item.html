@@ -79,7 +79,7 @@
     <tr><th>Date</th><th>Grade</th><th>Headline</th><th>Companies</th><th>Phrase</th><th>Sources</th></tr>
     {% for e in t.events %}
     <tr><td style="white-space:nowrap">{{ e.date }}</td><td>{{ e.grade }}</td>
-      <td>{% if e.url %}<a href="{{ e.url }}" target="_blank" rel="noopener">{{ e.title }}</a>{% else %}{{ e.title }}{% endif %}</td>
+      <td>{% if e.url | web_url %}<a href="{{ e.url }}" target="_blank" rel="noopener">{{ e.title }}</a>{% else %}{{ e.title }}{% endif %}</td>
       <td>{% for tk in e.companies %}<a href="/c/{{ tk }}?tab=news">{{ tk }}</a>{{ ', ' if not loop.last }}{% endfor %}</td>
       <td class="muted">{{ e.phrase }}</td>
       <td class="muted">{% for s in e.sources %}{{ news_channel(s.channel) }}{% if s.channel in ('finnhub', 'massive', 'trade') and s.origin %} ({{ s.origin }}){% endif %} {{ s.grade }}{{ ' · ' if not loop.last }}{% endfor %}</td></tr>
@@ -93,7 +93,7 @@
     <tr><th>Date</th><th>Kind</th><th>Title</th><th>Themes (phrase)</th><th>Detail</th></tr>
     {% for o in p.official %}
     <tr><td style="white-space:nowrap">{{ o.date }}</td><td>{{ 'Final rule' if o.kind == 'rule' else 'Enacted' }}</td>
-      <td>{% if o.url %}<a href="{{ o.url }}" target="_blank" rel="noopener">{{ o.title }}</a>{% else %}{{ o.title }}{% endif %}</td>
+      <td>{% if o.url | web_url %}<a href="{{ o.url }}" target="_blank" rel="noopener">{{ o.title }}</a>{% else %}{{ o.title }}{% endif %}</td>
       <td>{% for t in o.themes %}<a href="/themes/{{ t.key }}">{{ t.name }}</a> ({{ t.phrase }}){{ ', ' if not loop.last }}{% endfor %}</td>
       <td class="muted">{{ o.detail or '' }}</td></tr>
     {% endfor %}

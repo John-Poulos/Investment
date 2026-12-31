@@ -36,7 +36,7 @@
   {% for c in m.cards %}
   <tr>
     <td>{{ c.filed }}{% if c.doc_type == '4/A' %} <span class="muted">4/A</span>{% endif %}</td>
-    <td class="{% if c.kind == 'buy' %}buy{% elif c.kind == 'sale' %}sell{% endif %}">{{ {'buy': 'Buy', 'sale': 'Sale', 'issuer': 'From issuer'}[c.kind] }}{% if c.warning %} <strong title="{{ c.warning }}">warning</strong>{% endif %}</td>
+    <td class="{% if c.kind == 'buy' %}buy{% elif c.kind == 'sale' %}sell{% endif %}">{{ {'buy': 'Buy', 'sale': 'Sale', 'issuer': 'From issuer', 'unscored': 'Not scored'}[c.kind] }}{% if c.warning %} <strong title="{{ c.warning }}">warning</strong>{% endif %}</td>
     <td>{{ c.owner }}<br><span class="muted">{{ c.role }}</span></td>
     <td title="{{ c.class_reason }}">{{ c.class_text }}</td>
     <td title="plan basis: {{ c.plan_basis }}">{{ c.plan }}</td>

@@ -10,8 +10,11 @@ import pytest
 from engine.sec.client import Breaker, RateLimiter, Response, SecClient
 from engine.store.db import open_db
 from engine.store.http import SqliteCache, SqliteFetchLog
+from engine.ui import security
 
 FIXTURES = Path(__file__).parent / "fixtures"
+# TestClient's own host name; the app itself answers only this PC's names (D-UI-61)
+security.LOCAL_HOSTS = (*security.LOCAL_HOSTS, "testserver")
 AGENT = "Test Owner test.owner@mailbox.org"
 
 

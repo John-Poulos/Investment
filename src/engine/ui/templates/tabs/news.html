@@ -8,7 +8,7 @@
     {% for n in news.items %}
     <tr><td style="white-space:nowrap" {% if n.undated %}title="The source gives no date: the date first seen is shown"{% endif %}>{{ n.date }}{% if n.undated %}*{% endif %}</td>
       <td>{{ n.grade }}</td>
-      <td>{% if n.url %}<a href="{{ n.url }}" target="_blank" rel="noopener">{{ n.title }}</a>{% else %}{{ n.title }}{% endif %}{% if n.snippet %}<div class="muted">{{ n.snippet }}</div>{% endif %}{% if n.tickers | length > 1 %}<div class="muted">Also names: {{ n.tickers | reject('equalto', ticker) | join(', ') }}</div>{% endif %}</td>
+      <td>{% if n.url | web_url %}<a href="{{ n.url }}" target="_blank" rel="noopener">{{ n.title }}</a>{% else %}{{ n.title }}{% endif %}{% if n.snippet %}<div class="muted">{{ n.snippet }}</div>{% endif %}{% if n.tickers | length > 1 %}<div class="muted">Also names: {{ n.tickers | reject('equalto', ticker) | join(', ') }}</div>{% endif %}</td>
       <td class="muted">{{ n.sources | join(' · ') }}</td>
       <td>{% for t in n.themes %}<a href="/themes/{{ t.key }}" title="phrase: {{ t.phrase }}">{{ t.name }}</a>{{ ', ' if not loop.last }}{% endfor %}</td></tr>
     {% endfor %}

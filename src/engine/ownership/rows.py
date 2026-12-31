@@ -7,12 +7,18 @@
   M, G, J, K, C, X, W, U, derivative P/S) is `other`: listed "not in total".
 - Plan status of a sale (rule 3, D-SEC-10): a row footnote says 10b5-1 → `plan`; the form
   checkbox is set but the row is not identified → `plan_na`; otherwise non-plan.
-- Form 4/A (rule 7, D-M07-15): a 4/A row replaces the earlier row of the same owner,
-  transaction date and shares (`insider_txn.replaced_by`); when no row matches on shares and
-  exactly one earlier row has the same owner, transaction date and code, that row is
-  replaced instead ("matched on code"); with zero or several such rows the 4/A row stands
-  alone and the pass logs it. The 4/A row keeps the original's filing day, so the day's
-  signal is corrected in place and no second alert fires.
+- Security (D-M07-22, audit fix AUD-27): only common equity is read as an insider trade; a
+  P, S or priced A on preferred stock, notes, warrants, ... is `other_security`, and one whose
+  title says neither is `unclassified_security`. Both are shown, never scored or summed.
+- Form 4/A (rule 7, D-M07-15, D-M07-24): a 4/A row replaces the earlier row of the same owner,
+  transaction date, code and shares (`insider_txn.replaced_by`); rows left over then pair in
+  order with the earlier rows of the same owner, date and code when the counts are equal, or
+  take the only one ("matched on code"); last, a row matches on owner, date and shares alone
+  (a corrected code). Otherwise the 4/A row stands alone and the pass logs it. The 4/A row
+  keeps the original's filing day, so the day's signal is corrected in place and no second
+  alert fires.
+- The same trade on two related holders' forms (a fund and its partner) is counted once and
+  both filers are named (D-M07-23, audit fix AUD-26; `mark_same_trades`).
 - Purchases in an underwritten or registered offering stay `issuer_buy`
   (`purchase_from_issuer`), never open-market buys (D-M07-16).
 """
@@ -39,6 +45,42 @@ _CONTRACT_A = re.compile(
     r"private placement)\b",
     re.IGNORECASE,
 )
+
+# Security titles (D-M07-22). A pill right beside common stock ("Common Stock and associated
+# preferred stock purchase rights") is still common stock, so it is dropped first.
+_PILL = re.compile(
+    r"[(,]?\s*(?:and|with|including|together with)\s+(?:the\s+)?(?:associated|related|attached|"
+    r"accompanying)\b.*?\brights?\b\)?",
+    re.IGNORECASE,
+)
+_OTHER_SECURITY = re.compile(
+    r"\b(preferred|preference|warrants?|notes?|debentures?|bonds?|rights?)\b",
+    re.IGNORECASE,
+)
+_COMMON = re.compile(
+    r"\bcommon\b|\bordinary shares?\b|\bcapital stock\b|\bclass [a-z] (?:stock|shares?)\b|"
+    r"\bamerican deposit[ao]ry (?:shares?|receipts?)\b|\bADSs?\b|\bADRs?\b|"
+    r"\b(?:subordinate|multiple) voting shares?\b|"
+    r"\bshares? of beneficial interest\b",
+    re.IGNORECASE,
+)
+# A title that opens with the common share is common whatever it mentions later ("Common Stock
+# (subject to repurchase rights)"), unless a warrant, right or note follows directly.
+_LEADS_COMMON = re.compile(
+    r"^\W*(?:class [a-z] )?(?:(?:non-?)?voting )?(?:common (?:stock|shares?)|ordinary shares?)\b"
+    r"(?!\W*(?:(?:and|purchase|pre-?funded)\W+)*(?:warrants?|rights?|options?|notes?)\b)",
+    re.IGNORECASE,
+)
+
+
+def security_kind(title: str | None) -> str:
+    """common | other | unclassified, from the Form 4 security title (D-M07-22)."""
+    t = _PILL.sub(" ", title or "")
+    if _LEADS_COMMON.search(t):
+        return "common"
+    if _OTHER_SECURITY.search(t):
+        return "other"
+    return "common" if _COMMON.search(t) else "unclassified"
 
 
 @dataclass
@@ -68,6 +110,7 @@ class Row:
     day: str = ""  # filing day the row counts on (a 4/A row: the original's)
     restates: str | None = None  # accession of the row this 4/A row replaced
     match: str | None = None  # how this 4/A row was matched: "shares" | "code" (D-M07-15)
+    same_as: Row | None = None  # the counted row of a related holder's form (D-M07-23)
 
     @property
     def usd(self) -> float | None:
@@ -96,6 +139,14 @@ class Row:
 
 
 def row_kind(r: Row) -> str:
+    kind = _trade_kind(r)
+    if kind == "other":
+        return kind
+    sec = security_kind(r.title)
+    return kind if sec == "common" else f"{sec}_security"
+
+
+def _trade_kind(r: Row) -> str:
     notes = " ".join(r.footnotes.values())
     if r.table_kind == "non_derivative" and r.code == "P":
         return "issuer_buy" if _ISSUER_P.search(notes) else "buy"
@@ -187,6 +238,7 @@ def load(engine: sqlite3.Connection, cik: str) -> Issuer:
             )  # fmt: skip
         )
     _attribute(out)
+    mark_same_trades(out.rows)
     return out
 
 
@@ -215,6 +267,51 @@ def _same(a: float | None, b: float | None) -> bool:
     return a is not None and b is not None and abs(a - b) < 0.5
 
 
+def _same_trade(group_a: list[Row], group_b: list[Row]) -> bool:
+    """Two owners' equal rows are one trade only with evidence of shared ownership: different
+    forms, the same plan status, an indirect holding on at least one side, and the same
+    shares owned after, two or more equal rows, or a share count that is not a round lot."""
+    a, b = group_a[0], group_b[0]
+    if a.accession == b.accession or a.plan != b.plan:
+        return False
+    if "I" not in {r.direct_indirect for r in group_a + group_b}:
+        return False  # two insiders each trading their own shares
+    after = {r.shares_after for r in group_a if r.shares_after is not None}
+    return (
+        any(r.shares_after in after for r in group_b)
+        or min(len(group_a), len(group_b)) >= 2
+        or bool((a.shares or 0) % 100)
+    )
+
+
+def mark_same_trades(rows: list[Row]) -> None:
+    """D-M07-23: one trade reported on two related holders' Form 4s (same date, code, title,
+    shares and price; different owner and accession) is counted once: `same_as` points to
+    the counted row. Rows pair one to one, so an owner's own repeated fills are never
+    collapsed. Only open-market P and S rows with a price; grants are left alone."""
+    groups: dict[tuple, dict[str, list[Row]]] = {}
+    for r in rows:
+        if r.effective and r.kind in ("buy", "sale") and r.owner_cik and r.shares and r.price:
+            key = (r.txn_date, r.code, (r.title or "").strip().lower(), r.shares, r.price)
+            groups.setdefault(key, {}).setdefault(r.owner_cik, []).append(r)
+    # rows equal between two owners across the forms' whole trade list: evidence of two or more
+    pairs: dict[tuple[str, str, str | None], list[tuple[list[Row], list[Row]]]] = {}
+    for key, owners in groups.items():
+        first, *rest = owners.values()
+        for i, b in enumerate(rest):
+            for a in [first, *rest[:i]]:
+                pairs.setdefault((a[0].owner_cik, b[0].owner_cik, key[0]), []).append((a, b))
+    for matched in pairs.values():
+        all_a = [r for a, _ in matched for r in a]
+        all_b = [r for _, b in matched for r in b]
+        if not _same_trade(all_a, all_b):
+            continue
+        for a, b in matched:
+            for keep, dup in zip(a, b, strict=False):
+                if dup.same_as is None and keep.same_as is not dup:
+                    dup.same_as = keep.same_as or keep
+
+
 @dataclass
 class AmendMatch:
     # (4/A accession, line, original accession, line, "shares" | "code")
@@ -224,33 +321,47 @@ class AmendMatch:
 
 
 def match_amendments(rows: list[tuple]) -> AmendMatch:
-    """Rule 7 and D-M07-15 on rows (accession, line, owner CIK, txn date, shares, code, doc
-    type) in filing order. Per 4/A, every row is first matched on (owner, date, shares) to the
-    most recently filed earlier row not yet replaced; each row still unmatched then takes the
-    only earlier unreplaced row of the same owner, date and code, if there is exactly one."""
+    """Rule 7, D-M07-15 and D-M07-24 on rows (accession, line, owner CIK, txn date, shares,
+    code, doc type) in filing order. Per 4/A, against the earlier rows not yet replaced:
+    (1) same owner, date, shares and code, most recently filed first; (2) same owner, date and
+    code: paired in order when both sides have as many rows left, else the only candidate;
+    (3) same owner, date and shares (the 4/A corrects the code)."""
     out = AmendMatch()
     replaced: set[tuple[str, int]] = set()
     for acc in dict.fromkeys(r[0] for r in rows if r[6] == "4/A"):
         first = next(i for i, r in enumerate(rows) if r[0] == acc)
         earlier = [r for r in rows[:first] if r[0] != acc]
-        left = []
-        for a in (r for r in rows if r[0] == acc and r[2] is not None):
-            hit = next((o for o in reversed(earlier) if (o[0], o[1]) not in replaced
-                        and o[2] == a[2] and o[3] == a[3] and _same(o[4], a[4])), None)  # fmt: skip
-            if hit is None:
-                left.append(a)
-                continue
-            replaced.add((hit[0], hit[1]))
-            out.links.append((a[0], a[1], hit[0], hit[1], "shares"))
-        for a in left:
-            cands = [o for o in earlier if (o[0], o[1]) not in replaced and o[2] == a[2]
-                     and o[3] == a[3] and o[5] == a[5]]  # fmt: skip
-            if len(cands) == 1:
-                o = cands[0]
-                replaced.add((o[0], o[1]))
-                out.links.append((a[0], a[1], o[0], o[1], "code"))
-            else:
-                out.unmatched.append((a[0], a[1], len(cands)))
+        left = [r for r in rows if r[0] == acc and r[2] is not None]
+
+        def free(a: tuple, *, earlier: list[tuple] = earlier) -> list[tuple]:
+            return [o for o in earlier if (o[0], o[1]) not in replaced and o[2:4] == a[2:4]]
+
+        def link(a: tuple, o: tuple, how: str) -> None:
+            replaced.add((o[0], o[1]))
+            out.links.append((a[0], a[1], o[0], o[1], how))
+
+        def by_shares(todo: list[tuple], same_code: bool) -> list[tuple]:
+            rest = []
+            for a in todo:
+                hit = [o for o in free(a) if _same(o[4], a[4]) and (o[5] == a[5] or not same_code)]
+                if hit:
+                    # the newest filing's rows, in the form's own order
+                    link(a, next(o for o in hit if o[0] == hit[-1][0]), "shares")
+                else:
+                    rest.append(a)
+            return rest
+
+        left = by_shares(left, same_code=True)
+        rest = []
+        for key in dict.fromkeys(a[2:4] + a[5:6] for a in left):
+            mine = [a for a in left if a[2:4] + a[5:6] == key]
+            cands = [o for o in free(mine[0]) if o[5] == mine[0][5]]
+            n = len(mine) if len(cands) == len(mine) else 1 if len(cands) == 1 else 0
+            for a, o in zip(mine[:n], cands[:n], strict=True):
+                link(a, o, "code")
+            rest += mine[n:]
+        for a in by_shares(sorted(rest, key=lambda a: a[1]), same_code=False):
+            out.unmatched.append((a[0], a[1], sum(o[5] == a[5] for o in free(a))))
     return out
 
 

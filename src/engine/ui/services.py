@@ -7,6 +7,7 @@ Missing data stays missing (None), never zero.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import tomllib
@@ -15,7 +16,9 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from engine.calendars import market_date
 from engine.guidance.sources import source_label, stated_prefix
+from engine.index_days import read_through
 from engine.search.query import QueryError, phrase, search
 from engine.sec.xbrl_facts import CONCEPTS
 
@@ -647,6 +650,12 @@ def guidance_view(engine: sqlite3.Connection, cik: str) -> GuidanceView:
 # --- Runs and costs ------------------------------------------------------------------
 
 
+def _steps_note(steps: str | None) -> str:
+    """The later passes of a run that hit an error (D-SEC-35), for the Runs page."""
+    bad = [s["step"] for s in json.loads(steps or "[]") if s.get("outcome") == "error"]
+    return f"errors in: {', '.join(bad)}" if bad else ""
+
+
 def runs_and_costs(engine: sqlite3.Connection, now_iso: str) -> dict[str, Any]:
     """Nightly runs, guidance scans, Gemini spend and Tiingo usage vs its limits (D-UI-13)."""
     from datetime import datetime, timedelta
@@ -660,10 +669,11 @@ def runs_and_costs(engine: sqlite3.Connection, now_iso: str) -> dict[str, Any]:
         return (now - delta).isoformat(timespec="seconds")
 
     runs = [
-        dict(r)
+        dict(r) | {"steps_note": _steps_note(r["steps"])}
         for r in engine.execute(
-            "SELECT run_id, trigger, started_at, finished_at, status, companies, error "
-            "FROM refresh_run ORDER BY run_id DESC LIMIT 20"
+            "SELECT run_id, trigger, started_at, finished_at, status, companies, error, "
+            "json_extract(report, '$.steps') AS steps FROM refresh_run "
+            "ORDER BY run_id DESC LIMIT 20"
         )
     ]
     scans = {
@@ -711,6 +721,7 @@ def runs_and_costs(engine: sqlite3.Connection, now_iso: str) -> dict[str, Any]:
     ]
     return {
         "runs": runs,
+        "read_through": read_through(engine, market_date(now)),
         "scans": scans,
         "last_scan": last_scan,
         "llm_month": {

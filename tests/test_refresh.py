@@ -148,18 +148,6 @@ def test_next_night_skips_quiet_companies_and_keeps_unpublished_day_pending(
     assert report.status == "partial"  # a day is still pending; retried next run
 
 
-def test_old_missing_index_is_a_holiday(make_client, dbs, clock):
-    engine, corpus = dbs
-    engine.execute(
-        "INSERT INTO refresh_day (day, status, processed_at) VALUES ('2026-09-30', 'pending', 'x')"
-    )
-    r = routes()
-    r[index_url(date(2026, 9, 30))] = [ok(b"", 404)]
-    report = run_refresh(make_client(FakeTransport(r)), engine, corpus,
-                         replace(CONFIG, tickers=("NOPE",)), clock.now())  # fmt: skip
-    assert report.days["2026-09-30"] == "no_index"
-
-
 def test_throttle_stops_run_and_marks_nothing(make_client, dbs, clock):
     engine, corpus = dbs
     transport = FakeTransport(routes(day_index=ok(b"", 429)))

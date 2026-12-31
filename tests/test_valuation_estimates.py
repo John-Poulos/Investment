@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 
@@ -150,10 +150,12 @@ def test_sign_change_small_base_count_below_3_and_null_counts():
         for r in reply.rows
     ]  # fmt: skip
     h1, h2 = estimates.horizon("FY1", rows[0], P), estimates.horizon("FY2", rows[1], P)
-    assert h1.rev30.value is None and h1.rev30.text == "not_meaningful" and h1.nm30 == "sign change"
+    assert (
+        h1.rev30.value is None and h1.rev30.text == "not_meaningful" and h1.note30 == "sign change"
+    )
     assert estimates.band(h1.rev30, P) == "not_meaningful"
     assert h1.dispersion.text == "not computed (count 2 < 3)" and h1.breadth30.value == 1.0
-    assert h2.rev30.text == "not_meaningful" and "below $0.10" in h2.nm30
+    assert h2.rev30.text == "not_meaningful" and "below $0.10" in h2.note30
     assert h2.breadth30.missing.startswith("vendor revision counts null")  # never 0
     assert "missing (vendor revision counts null" in h2.text()
     assert rows[1].v["revenue_count"] is None
@@ -508,3 +510,40 @@ def test_valuation_tab_shows_the_estimates_block(tmp_path, monkeypatch):
     assert "current fiscal year" in html and "Rev. 30 d" in html
     assert "-0.07%" in html and "4.5%" in html and "&gt;2" in html
     assert "next report" in html
+
+
+def test_aud58_a_deliveries_8k_is_not_the_quarters_results(dbs):
+    engine, _ = dbs
+    a = "0000000504"
+    quarterly_co(engine, a, "TSLX")
+
+    def file_8k(filed):
+        engine.execute(
+            "INSERT INTO filing (accession, cik, form, filed, items, ingested_at) VALUES "
+            "(?, ?, '8-K', ?, '2.02,9.01', 'n')",
+            (f"t-{filed}", a, filed),
+        )
+        engine.execute("INSERT INTO filing_cik (accession, cik) VALUES (?, ?)", (f"t-{filed}", a))
+
+    for filed in ("2025-10-22", "2026-01-28", "2026-04-22", "2026-07-22"):
+        file_8k(filed)
+    file_8k("2026-10-02")  # Q3 deliveries, two days after the quarter end (Item 2.02)
+    nr = calendar.next_report(engine, a, "2026-10-05")
+    assert (nr.quarter, nr.day) == ("FY2026 Q3", "2026-10-22")
+    assert "8-K filed 2026-10-02 set aside" in nr.basis and "newest filed 2026-07-22" in nr.basis
+    file_8k("2026-10-21")  # the results: the next quarter is up
+    nr = calendar.next_report(engine, a, "2026-10-25")
+    assert (nr.quarter, nr.day) == ("FY2026 Q4", "2027-01-28") and "set aside" not in nr.basis
+
+
+def test_aud58_a_steady_early_reporter_is_kept():
+    day = date(2026, 1, 1)
+
+    def rep(i, lag):
+        end = day + timedelta(days=91 * i)
+        return calendar.Report(2026, i, end, end + timedelta(days=lag))
+
+    fast = [rep(i, x) for i, x in enumerate((10, 11, 21, 10))]  # Oracle-like, Q4 later
+    assert calendar.set_aside_early(fast) == (fast, [])
+    two = [rep(0, 25), rep(1, 2)]
+    assert calendar.set_aside_early(two)[1] == []  # too few to know the usual lag

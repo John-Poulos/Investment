@@ -30,8 +30,11 @@ from engine.guidance.ledger import (
     _consistent,
     _insert,
     _insert_direction,
+    _owner_row,
     _past_full_year,
     _review,
+    protect_kept_other,
+    restore_kept_other,
 )
 from engine.guidance.parse import (
     PARSER_VERSION,
@@ -46,6 +49,7 @@ from engine.guidance.sources import origin_of
 from engine.sec.client import iso
 
 MANAGEMENT = "call management"
+ANALYST, UNKNOWN = "call analyst", "call other"
 IR_SECTION = "IR document"
 _QA = re.compile(
     r"^\s*(?:question[- ]and[- ]answer(?: session)?|questions? (?:and|&) answers?|q&a(?: session)?)"
@@ -78,6 +82,7 @@ class CallScan:
     skipped: int = 0
     conflicts: int = 0
     matched: int = 0
+    kept_other: int = 0  # earlier "keep other" answers made permanent in this scan
 
 
 def call_documents(engine: sqlite3.Connection, cik: str | None = None) -> list[CallDoc]:
@@ -163,6 +168,22 @@ def management_turns(corpus: sqlite3.Connection, doc_id: int, text: str) -> list
     return [(a, min(b, prepared_end(text))) for a, b in ir]
 
 
+def prepared_turns(corpus: sqlite3.Connection, doc_id: int, text: str) -> list[tuple[int, int]]:
+    """Management turns of the prepared remarks: those before the first analyst or unidentified
+    speaker. A transcript without an analyst turn gives none (the remarks cannot be told from
+    the answers); an IR file gives its text before the Q&A heading."""
+    rows = corpus.execute(
+        "SELECT label, start_offset FROM section WHERE doc_id = ? ORDER BY start_offset", (doc_id,)
+    ).fetchall()
+    turns = management_turns(corpus, doc_id, text)
+    if not any(r["label"] == MANAGEMENT for r in rows):
+        return turns
+    if not any(r["label"] == ANALYST for r in rows):
+        return []
+    end = min(r["start_offset"] for r in rows if r["label"] in (ANALYST, UNKNOWN))
+    return [t for t in turns if t[0] < end]
+
+
 def _row_value(r: sqlite3.Row) -> Value:
     low, high = Decimal(str(r["low"])), Decimal(str(r["high"]))
     point = Decimal(str(r["point"])) if r["point"] is not None else None
@@ -224,9 +245,11 @@ def scan_call(
 
     engine.execute("BEGIN")
     try:
+        wrong = wrong_keys(engine, cd.accession, cd.filename)
+        kept_other = protect_kept_other(engine, rel, wrong)
         _clear(engine, rel)
         store_skips(engine, cd.cik, cd.accession, cd.filename, parsed)
-        wrong = wrong_keys(engine, cd.accession, cd.filename)
+        kept_other += restore_kept_other(engine, rel, text, sha, parsed.items, wrong, at)
         kept: dict[tuple[str, str, str], Item] = {}
         conflicts = matched = past = 0
         for item in parsed.items:
@@ -242,11 +265,7 @@ def scan_call(
                          "offsets": [item.quote_start, item.quote_end]}, at)  # fmt: skip
                 continue
             key = (item.metric, item.basis, item.period)
-            if engine.execute(
-                "SELECT 1 FROM guidance WHERE accession = ? AND filename = ? AND metric = ? "
-                "AND basis = ? AND period = ? AND source = 'owner'",
-                (cd.accession, cd.filename, *key),
-            ).fetchone():
+            if _owner_row(engine, rel, key):
                 continue
             first = kept.get(key)
             if first is not None:
@@ -334,7 +353,7 @@ def scan_call(
         engine.execute("ROLLBACK")
         raise
     return CallScan(cd, outcome, parsed.candidates, len(kept), directions, len(seen) + past,
-                    parsed.skipped, conflicts, matched)  # fmt: skip
+                    parsed.skipped, conflicts, matched, kept_other)  # fmt: skip
 
 
 def scan_calls(

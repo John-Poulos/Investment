@@ -34,11 +34,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from engine.financials import cvd, models, queue
+from engine.financials import cvd, models, queue, signal_rows
 from engine.financials.profile import full_scope
 from engine.sec.client import iso
 from engine.sec.identity import normalize_cik
-from engine.signals import Source, write_signal
+from engine.signals import Source
 
 MODULE = "M04"
 LINE_KEY = "m04_cvd_line:{cik}"
@@ -75,6 +75,7 @@ class CompanyCvd:
     queued: dict[str, str] = field(default_factory=dict)
     withdrawn: int = 0
     signals: int = 0
+    dropped: list[str] = field(default_factory=list)  # later-dated signal rows removed
     error: str = ""
 
 
@@ -105,16 +106,20 @@ def _grade_sources(c: cvd.CvD) -> list[Source]:
     return out
 
 
-def write_signals(engine: sqlite3.Connection, c: cvd.CvD, today: str) -> int:
+def write_signals(
+    engine: sqlite3.Connection, c: cvd.CvD, today: str, dropped: list[str] | None = None
+) -> int:
     """The Part 8a rows; caller owns the transaction."""
     n = 0
-    common = dict(engine=engine, cik=c.cik, ticker=c.ticker, module_id=MODULE)
+    common = dict(engine=engine, cik=c.cik, ticker=c.ticker, module_id=MODULE, today=today,
+                  dropped=dropped)  # fmt: skip
     as_of = c.latest_filed or today
     base = c.sources or [Source("facts", as_of, "A", "stored facts")]
 
-    def missing(name: str, why: str, info=("ST",), date: str | None = None, method: str = ""):
+    def missing(name: str, why: str, info=("ST",), date: str | None = None, method: str = "",
+                settled: bool = False):  # fmt: skip
         nonlocal n
-        n += write_signal(
+        n += signal_rows.write(
             **common,
             signal=name,
             as_of=date or as_of,
@@ -122,6 +127,7 @@ def write_signals(engine: sqlite3.Connection, c: cvd.CvD, today: str) -> int:
             missing=why,
             info=info,
             sources=base if c.sources else (),
+            settled=settled,
         )
 
     def n_add(k: int) -> None:
@@ -150,7 +156,7 @@ def write_signals(engine: sqlite3.Connection, c: cvd.CvD, today: str) -> int:
     method = c.method()
     if c.insufficient:  # D-M04-102 as amended: the state is known to be undecidable
         method = f"missing: {cvd.INSUFFICIENT_WHY} (D-M04-56, -102); {method}"
-    n += write_signal(
+    n += signal_rows.write(
         **common,
         signal="cvd_state",
         as_of=as_of,
@@ -158,11 +164,12 @@ def write_signals(engine: sqlite3.Connection, c: cvd.CvD, today: str) -> int:
         method=method,
         sources=_grade_sources(c),
         info=("ST",),
+        settled=not c.insufficient,
     )
     if c.insufficient:
         missing("cvd_confidence", f"{cvd.INSUFFICIENT_WHY} ({c.coverage_text()}; D-M04-102)")
     elif c.active and c.confidence is not None:
-        n += write_signal(
+        n += signal_rows.write(
             **common,
             signal="cvd_confidence",
             as_of=as_of,
@@ -172,10 +179,10 @@ def write_signals(engine: sqlite3.Connection, c: cvd.CvD, today: str) -> int:
             info=("ST",),
         )
     else:
-        missing("cvd_confidence", "not active (NO_SLOWDOWN)")
+        missing("cvd_confidence", "not active (NO_SLOWDOWN)", settled=True)
     for q, name in ((c.q1, "cvd_coverage_q1"), (c.q2, "cvd_coverage_q2")):
         if c.active and q is not None and q.coverage is not None:
-            n += write_signal(
+            n += signal_rows.write(
                 **common,
                 signal=name,
                 as_of=as_of,
@@ -185,14 +192,14 @@ def write_signals(engine: sqlite3.Connection, c: cvd.CvD, today: str) -> int:
                 info=("MY", "PT", "ST"),
             )
         else:
-            missing(name, "not active (NO_SLOWDOWN)", ("MY", "PT", "ST"))
+            missing(name, "not active (NO_SLOWDOWN)", ("MY", "PT", "ST"), settled=not c.active)
     rev = c.row("revenue_vs_peers")
     if not c.active:
-        missing("deeper_than_peers", "not active (NO_SLOWDOWN)")
+        missing("deeper_than_peers", "not active (NO_SLOWDOWN)", settled=True)
     elif c.deeper is None:
         missing("deeper_than_peers", f"revenue row missing: {rev.why if rev else 'no row'}")
     else:
-        n += write_signal(
+        n += signal_rows.write(
             **common,
             signal="deeper_than_peers",
             as_of=as_of,
@@ -203,7 +210,7 @@ def write_signals(engine: sqlite3.Connection, c: cvd.CvD, today: str) -> int:
         )
     sh = c.share
     if sh is not None and sh.change_pp is not None:
-        n += write_signal(
+        n += signal_rows.write(
             **common,
             signal="market_share_chg_pp",
             as_of=sh.as_of or as_of,
@@ -243,7 +250,7 @@ def _health_signals(c: cvd.CvD, common: dict, as_of: str, missing, add) -> None:
             missing(sc.kind, sc.missing or "no inputs", info, date, method)
         else:
             add(
-                write_signal(
+                signal_rows.write(
                     **common,
                     signal=sc.kind,
                     as_of=date,
@@ -435,7 +442,7 @@ def company_cvd(
     )
 
     def work():
-        cc.signals = write_signals(engine, cc.c, today)
+        cc.signals = write_signals(engine, cc.c, today, cc.dropped)
         if queue_items:
             propose_items(engine, cc, now)
         engine.execute(
@@ -488,6 +495,7 @@ def local_lines(cp: CvdPass, seconds: float = 0.0) -> list[str]:
         + f"; m04_cvd queued {queued}; {cp.flushed} overflow item(s) flushed"
     ]
     lines += [f"  {c.ticker}: error — {c.error}" for c in cp.companies.values() if c.error]
+    lines += signal_rows.lines([d for c in cp.companies.values() for d in c.dropped])
     return lines
 
 

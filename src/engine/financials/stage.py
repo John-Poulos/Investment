@@ -27,9 +27,10 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from engine.financials.capex import at, fiscal_label, fy_points, near, total_capex
+from engine.financials import signal_rows
+from engine.financials.capex import at, fiscal_label, fy_points, near, total_capex, year_before
 from engine.sec.identity import normalize_cik
-from engine.signals import Source, write_signal
+from engine.signals import Source
 
 STAGES = ("introduction", "growth", "mature", "shake_out", "decline")
 STAGE_NAMES = {"introduction": "introduction", "growth": "growth", "mature": "mature",
@@ -147,14 +148,14 @@ def _cagr3(engine: sqlite3.Connection, cik: str, end: str, as_of: str) -> tuple[
     now = at(rev, end)
     if now is None:
         return None, "missing: no revenue for the latest fiscal year"
-    i = next((k for k, e in enumerate(ends) if near(e, end)), None)
-    if i is None or i < 3:
-        return None, "missing: fewer than 4 fiscal years of revenue"
-    base = rev[ends[i - 3]]
+    e3 = year_before(ends, end, 3)
+    if e3 is None:
+        return None, "missing: no revenue for the fiscal year 3 years earlier"
+    base = rev[e3]
     if base.value <= 0:
         return None, "not meaningful: base ≤ 0"
     g = (float(now.value) / float(base.value)) ** (1 / 3) - 1
-    return g, f"{fiscal_label(ends[i - 3])}→{fiscal_label(end)} revenue {now.value / 1e6:,.0f}M"
+    return g, f"{fiscal_label(e3)}→{fiscal_label(end)} revenue {now.value / 1e6:,.0f}M"
 
 
 def compute(engine: sqlite3.Connection, cik: str, as_of: str) -> StageResult:
@@ -331,7 +332,7 @@ def flag_set(stage: str | None, tag: str | None = None) -> FlagSet:
 
 def stage_signal(
     engine: sqlite3.Connection, cik: str, ticker: str | None, today: str,
-    tag: str | None = None, tag_how: str = "",
+    tag: str | None = None, tag_how: str = "", dropped: list[str] | None = None,
 ) -> int:  # fmt: skip
     """`lifecycle_stage` (routing only, information in every timeframe): the owner's stage,
     or "unconfirmed"; missing when no fiscal year is stored or a tag excludes the company."""
@@ -339,9 +340,10 @@ def stage_signal(
     row = latest_row(engine, norm)
     conf = confirmed(engine, norm)
     common = dict(engine=engine, cik=norm, ticker=ticker, module_id=MODULE,
-                  signal="lifecycle_stage", info=("MY", "PT", "ST"))  # fmt: skip
+                  signal="lifecycle_stage", info=("MY", "PT", "ST"), today=today,
+                  dropped=dropped)  # fmt: skip
     if tag in ("fund", "financial"):
-        return write_signal(**common, as_of=(row["period_end"] if row else today),
+        return signal_rows.write(**common, as_of=(row["period_end"] if row else today),
                             method=tag_how, missing=f"not applicable ({tag})")  # fmt: skip
     years = json.loads(row["years"]) if row else []
     srcs = [Source(a, f, "A", "cash-flow totals") for y in years for a, f in y["sources"] if a]
@@ -367,10 +369,10 @@ def stage_signal(
             srcs = [Source(f"owner {conf['confirmed_at'][:10]}", conf["confirmed_at"][:10], "B",
                            "owner entry without a filing")]  # fmt: skip
             as_of = conf["confirmed_at"][:10]
-        return write_signal(**common, as_of=as_of, value_text=conf["confirmed"], method=method,
+        return signal_rows.write(**common, as_of=as_of, value_text=conf["confirmed"], method=method,
                             sources=srcs)  # fmt: skip
     if not srcs:
-        return write_signal(**common, as_of=as_of, method=method,
+        return signal_rows.write(**common, as_of=as_of, method=method,
                             missing="no fiscal-year cash-flow totals stored")  # fmt: skip
-    return write_signal(**common, as_of=as_of, value_text="unconfirmed",
+    return signal_rows.write(**common, as_of=as_of, value_text="unconfirmed",
                         method=f"{method}; flag set: {fs.label}", sources=srcs)  # fmt: skip

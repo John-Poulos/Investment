@@ -50,13 +50,15 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from engine.financials import models as models_mod
-from engine.financials.text import clean, docs_for, passages_for, sentences
+from engine.financials.text import clean, docs_for, modal_re, passages_for, sentences
 from engine.sec.asof import PERIODIC_FORMS
 from engine.sec.client import iso
 from engine.sec.identity import entity_links, normalize_cik
 from engine.signals import Source
 
-SCAN_VERSION = "gate-text-2"  # live check 1: asserted breaches, waivers, relief, IFRS exists
+# gate-text-2: live check 1 (asserted breaches, waivers, relief, IFRS exists). gate-text-3: the
+# month "May" is no modal (AUD-4); the modal's clause and obtained waivers only (AUD-15)
+SCAN_VERSION = "gate-text-3"
 STATE_KEY = "m04_gate_text:{cik}"
 FOREIGN_CURRENT = frozenset({"6-K", "6-K/A"})
 SCAN_FORMS = PERIODIC_FORMS | FOREIGN_CURRENT
@@ -114,11 +116,11 @@ MU_REQUIRED = re.compile(
     r"\brequire[sd]?\b[^.;]{0,80}\bdisclos|\bdisclose\b[^.;]{0,40}material uncertaint", re.I
 )
 GC = re.compile(r"going concern", re.I)
-HYPO = re.compile(
-    r"\b(?:could|may|might|would|if|unless|in the event|no assurance|cannot assure|"
-    r"can be no assurance|should|potential(?:ly)?|possib(?:le|ly|ility)|risk that|whether)\b",
-    re.I,
-)
+HYPO = modal_re(
+    "could", "might", "would", "if", "unless", "in the event", "no assurance", "cannot assure",
+    "can be no assurance", "should", "potential(?:ly)?", "possib(?:le|ly|ility)", "risk that",
+    "whether",
+)  # fmt: skip
 ALLEV = re.compile(r"alleviat", re.I)
 NOT_ALLEV = re.compile(
     r"\b(?:not|no longer|cannot|unable to)\s+(?:\w+\s+){0,3}alleviat|"
@@ -208,7 +210,6 @@ RESET = re.compile(
     r"(?:prohibited|barred|not permitted|may not)[^.;]{0,100}(?:relief|covenant)",
     re.I,
 )
-WAIVER = re.compile(r"\bwaive[rd]?s?\b|\bwaiving\b", re.I)
 # An actual waiver obtained or granted (past tense): "obtained a waiver", "our lenders agreed
 # to waive the defaults", "waived the event of default" (live check 1: SPCX, GFS)
 WAIVED = re.compile(
@@ -221,7 +222,27 @@ WAIVED = re.compile(
     re.I,
 )
 NOT_WAIVED = re.compile(r"\b(?:not|no|never|without)\s+(?:\w+\s+){0,2}(?:been\s+)?waive", re.I)
-CURED = re.compile(r"\bcured\b|\bregained compliance\b|\bremedied\b", re.I)
+# A waiver obtained or granted, or a breach cured, in the text around an asserted breach; the
+# words before it in its clause must not make it a request, a plan or a condition (AUD-15)
+SETTLED = re.compile(
+    r"\b(?:obtain(?:ed|ing)|receiv(?:ed|ing)|secured|granted|executed|entered into|provided|"
+    r"issued|signed|agreed to|gave|delivered|approved)\s+"
+    r"(?:[\w’'-]+\s+){0,5}waivers?\b|\bwaivers?\b[^.;]{0,40}\b(?:obtained|received|granted|"
+    r"provided)\b|\bwaived\b|\bagreed to waive\b|\bcured\b|\bregained compliance\b|"
+    r"\bremedied\b",
+    re.I,
+)
+PENDING = modal_re(
+    "request(?:s|ed|ing)?", "seek(?:s|ing)?", "sought", "intend(?:s|ed|ing)?", "will", "shall",
+    "expect(?:s|ed|ing)?", "plan(?:s|ned|ning)?", "hop(?:e|es|ing)", "need(?:s|ed)?", "must",
+    "attempt(?:s|ed|ing)?", "negotiat(?:e|es|ing)", "discuss(?:ions?|ing)", "process of", "can",
+    "cannot", "could", "might", "would", "should", "if", "unless", "until", "whether", "to be",
+    "be", "not", "no", "nor", "never", "without", "fail(?:s|ed)?", "unable", "subject to",
+    "condition(?:al|ed)?", "assur(?:e|ance)",
+)  # fmt: skip
+_CLAUSE = re.compile(
+    r"[,;:]|\b(?:and|but|however|which|who|that|although|though|while|when|after|then)\b", re.I
+)
 REFER = re.compile(
     r"\b(?:such|this|these|that|the foregoing|the)\s+(?:covenant\s+)?(?:breach(?:es)?|"
     r"defaults?|non-?compliance|violations?|events? of default|failure)\b",
@@ -307,9 +328,48 @@ def _hypo_before(sent: str, m: re.Match, n: int = 140) -> bool:
     return bool(HYPO.search(_before(sent, m, n)))
 
 
-def _waiver(sent: str) -> bool:
-    """A waiver word that is not negated ("which the lenders have not waived")."""
-    return bool(WAIVER.search(sent)) and not NOT_WAIVED.search(sent)
+_ASIDE = re.compile(r"\([^()]*\)|,\s*(?:which|who)\b[^,;]*,", re.I)
+_SUBJECT = (
+    r"(?:there|these|this|our|we|its?|the company|management|such|substantial doubt|a material)\b"
+)
+_REASON = re.compile(
+    r"^\s*(?:although|though|while|because|since|as|given that|even though)\b[^;:]*,\s*"
+    rf"(?={_SUBJECT})",
+    re.I,
+)
+_NEXT_CLAUSE = re.compile(rf"[;:]|,?\s+(?:and|but|so)\s+(?={_SUBJECT})", re.I)
+_CONDITION = re.compile(
+    r"\b(?:if|unless|in the event|should|whether|risks? that|possib(?:le|ility) that|"
+    r"no assurance|cannot assure)\b",
+    re.I,
+)
+
+
+def _hypo_doubt(sent: str, m: re.Match, n: int = 140) -> bool:
+    """A modal in the clause that holds the doubt phrase (AUD-15): an aside ("which may
+    persist,"), a leading reason ("Because we may not …, there is") and an earlier clause ("we
+    may not …, and there is") are left out; a condition ("if we cannot …, there is") is kept."""
+
+    def aside(a: re.Match) -> str:
+        # ", which may, if they persist, raise": the modal belongs to the verb after the comma
+        last = re.findall(r"\w+", a.group(0))[-1:]
+        return a.group(0) if last and HYPO.fullmatch(last[0]) else " "
+
+    head = _REASON.sub("", _ASIDE.sub(aside, sent[: m.start()]))
+    cuts = list(_NEXT_CLAUSE.finditer(head))
+    if cuts and not _CONDITION.search(head[: cuts[-1].start()]):
+        head = head[cuts[-1].end() :]
+    return bool(HYPO.search(head[-n:]))
+
+
+def _settled(text: str) -> bool:
+    """A waiver obtained or granted, or a breach cured: not one requested, hoped for, required
+    or refused ("intend to request a waiver", "must be cured", "have not waived")."""
+    for m in SETTLED.finditer(text):
+        clause = _CLAUSE.split(text[: m.start()])[-1]
+        if not PENDING.search(clause) and not PENDING.search(m.group(0)):
+            return True
+    return False
 
 
 def _cov_hypo(sent: str, m: re.Match, n: int = 140) -> bool:
@@ -339,7 +399,7 @@ def classify_gc(sent: str, before: str, around: str) -> tuple[str | None, str]:
     if not sd and mu:  # IFRS wording (IAS 1.25 / IAS 8.6K)
         if NEG_GC.search(sent):
             return "negated", ""
-        if _hypo_before(sent, mu, 80):
+        if _hypo_doubt(sent, mu, 80):
             return "hypothetical", ""
         if MU_EXISTS.search(sent):  # owner 2026-10-13: = US "substantial doubt exists"
             return "ifrs_mu_exists", ""
@@ -353,7 +413,7 @@ def classify_gc(sent: str, before: str, around: str) -> tuple[str | None, str]:
             paragraph
             and EXISTS.search(sent)
             and not ALLEV.search(sent)
-            and not _hypo_before(sent, sd)
+            and not _hypo_doubt(sent, sd)
         ):
             return "auditor_gc", "auditor's report"
         if _auditor_context(before, CAM, 4000):
@@ -368,7 +428,7 @@ def classify_gc(sent: str, before: str, around: str) -> tuple[str | None, str]:
         return "boilerplate", "ASC 205-40 evaluation"
     if NEG_GC.search(sent):
         return "negated", ""
-    if _hypo_before(sent, sd):
+    if _hypo_doubt(sent, sd):
         return "hypothetical", ""
     if EXISTS.search(sent):
         return _alleviated_nearby("management_exists", around)
@@ -429,11 +489,11 @@ def classify_cov(sent: str, nxt: str, exhibit: bool) -> tuple[str | None, str]:
             return None, "hypothetical"
         if NEG_COV.search(sent):
             return "no_default", ""
-        if _waiver(sent) or CURED.search(sent):
+        if _settled(sent):
             return "breach_waived", ""
         if NOW_COMPLIANT.search(sent):  # an actual default, compliance stated: cured
             return "breach_waived", "in compliance stated in the same sentence (cured)"
-        if (_waiver(nxt) or CURED.search(nxt)) and REFER.search(nxt):
+        if _settled(nxt) and REFER.search(nxt):
             return "breach_waived", f"waiver in the next sentence: “{clean(nxt)[:240]}”"
         return "breach_unwaived", ""
     w = WAIVED.search(sent)

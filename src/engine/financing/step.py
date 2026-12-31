@@ -226,10 +226,13 @@ def run_financing_step(
             f"financing link proposals: {counts or 'none new'}"
             + (f"; {followed} passage(s) joined decided pairs" if followed else "")
         )
+        expired: list[str] = []
         lines.append(
             f"alerts: {loop_alerts(engine, now)} new loop(s), "
-            f"{credit.queue_alerts(engine, companies, now)} credit-series rise(s)"
+            f"{credit.queue_alerts(engine, companies, now, expired)} credit-series rise(s)"
+            + (f"; {len(expired)} waiting alert(s) expired unseen" if expired else "")
         )
+        lines += [f"  expired: {e}" for e in expired]
     except Exception as e:  # the financing step must not break the run report
         lines.append(f"error — {type(e).__name__}: {e}")
     return lines

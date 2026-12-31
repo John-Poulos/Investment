@@ -14,6 +14,8 @@
   it), the size is not measured: the warning then needs ≥ 3 of 4 years with tagged charges
   and reads "operating income ≤ 0: size not measured"; otherwise the state is
   `not_meaningful`.
+- A negative tagged amount is a reversal of earlier charges, not a charge (D-M04-115): it is
+  stored and shown with its sign and does not count.
 - The company-stated non-GAAP vs GAAP gap is **quoted** from its latest stored earnings
   release, never computed (D-M04-19, D-M02-29).
 - No D13 weight until ≥ 20 owner labels (D-M04-60). Part 7b's cleared R12 causes (one-off,
@@ -68,17 +70,34 @@ class YearItems:
         return [t for t in self.text if t[3] is not None]
 
     @property
+    def charges(self) -> list[tuple[str, float, str]]:
+        return [t for t in self.tags if t[1] > 0]
+
+    @property
+    def reversals(self) -> list[tuple[str, float, str]]:
+        return [t for t in self.tags if t[1] < 0]
+
+    @property
     def charge(self) -> float:
-        """The year's counted charge: its tagged total, else its largest stated amount."""
-        if self.tags:
-            return sum(abs(v) for _, v, _ in self.tags)
+        """The year's counted charge: its tagged charges, else its largest stated amount."""
+        if self.charges:
+            return sum(v for _, v, _ in self.charges)
         return max((abs(t[3] or 0.0) for t in self.stated), default=0.0)
 
     @property
     def source(self) -> str:
-        """Where the year's count comes from (log and signal method)."""
-        if self.tags:
-            return "tag " + ", ".join(f"{w} {v / 1e6:,.0f}M" for w, v, _ in self.tags)
+        """Where the year's count comes from (log and signal method); reversals named apart."""
+        return "; ".join(x for x in (self._counted, self.reversal_text) if x)
+
+    @property
+    def reversal_text(self) -> str:
+        back = ", ".join(f"{w} −{abs(v) / 1e6:,.0f}M" for w, v, _ in self.reversals)
+        return f"reversal, not a charge: {back}" if back else ""
+
+    @property
+    def _counted(self) -> str:
+        if self.charges:
+            return "tag " + ", ".join(f"{w} {v / 1e6:,.0f}M" for w, v, _ in self.charges)
         if self.stated:
             return f"text “{self.stated[0][0]}” {self.charge / 1e6:,.0f}M (quote stored)"
         if self.text:
@@ -88,9 +107,10 @@ class YearItems:
 
 def qualifies(y: YearItems) -> bool:
     """Whether a fiscal year counts toward `special_items` (D-M04-94, refines D-M04-19, -93):
-    a non-zero tagged charge, or a "non-recurring" / "one-time" sentence stating a dollar
-    amount for that year. Wording without an amount never counts."""
-    return bool(y.tags or y.stated)
+    a tagged charge (a reversal, below zero, is none; D-M04-115), or a "non-recurring" /
+    "one-time" sentence stating a dollar amount for that year. Wording without an amount never
+    counts."""
+    return bool(y.charges or y.stated)
 
 
 def stated_amount(sentence: str, year: str | None, scale: float) -> float | None:
@@ -223,7 +243,7 @@ def compute(engine: sqlite3.Connection, corpus: sqlite3.Connection | None, cik: 
             y.text = texts[y.label][1]
         years.append(y)
     count = sum(1 for y in years if y.has)
-    tagged = sum(1 for y in years if y.tags)
+    tagged = sum(1 for y in years if y.charges)
     total = sum(y.charge for y in years if y.has)
     ops = [fx.at("operating_income", y.end) for y in years]
     measured = True

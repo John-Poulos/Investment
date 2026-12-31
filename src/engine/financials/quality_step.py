@@ -25,10 +25,19 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from engine.financials import estimates, models, quality, queue, restate, special, stage
+from engine.financials import (
+    estimates,
+    models,
+    quality,
+    queue,
+    restate,
+    signal_rows,
+    special,
+    stage,
+)
 from engine.financials.profile import full_scope
 from engine.sec.client import iso
-from engine.signals import Source, write_signal
+from engine.signals import Source
 
 MODULE = "M04"
 BASELINE_STATE = "m04_quality_baseline:{cik}"
@@ -44,6 +53,7 @@ class CompanyQuality:
     special: special.Special | None = None
     signals: dict[str, str] = field(default_factory=dict)
     proposals: dict[str, int] = field(default_factory=dict)
+    dropped: list[str] = field(default_factory=list)  # later-dated signal rows removed
     error: str = ""
 
 
@@ -101,10 +111,12 @@ def write_signals(
     sp: special.Special | None,
     today: str,
     tracked: bool = False,
+    dropped: list[str] | None = None,
 ) -> dict[str, str]:
     """The nine Part 6 signals; caller owns the transaction. Returns signal → state."""
     out: dict[str, str] = {}
-    common = dict(engine=engine, cik=cik, ticker=ticker, module_id=MODULE)
+    common = dict(engine=engine, cik=cik, ticker=ticker, module_id=MODULE, today=today,
+                  dropped=dropped)  # fmt: skip
     fx = quality.Facts(engine, cik)
     latest = q.ends[-1] if q.ends else None
     f = fx.filing_of(latest) if latest else None
@@ -114,7 +126,7 @@ def write_signals(
     mark = f"; {nr.mark}" if nr else ""
 
     def missing(name: str, why: str, info=("ST",)) -> None:
-        write_signal(
+        signal_rows.write(
             **common,
             signal=name,
             as_of=as_of,
@@ -175,7 +187,7 @@ def write_signals(
     if cc.state == "missing":
         missing("eq_cash", cc.why)
     elif cc.state == "not_meaningful":
-        write_signal(
+        signal_rows.write(
             **common,
             signal="eq_cash",
             as_of=as_of,
@@ -186,7 +198,7 @@ def write_signals(
         )
         out["eq_cash"] = "not_meaningful"
     else:
-        write_signal(
+        signal_rows.write(
             **common,
             signal="eq_cash",
             as_of=as_of,
@@ -199,7 +211,7 @@ def write_signals(
         out["eq_cash"] = f"{cc.ratio3:.2f} {cc.state}"
     if cc.accruals is not None:
         hist = ", ".join(f"{lb} {v:+.3f}" for lb, v in cc.accruals_hist)
-        write_signal(
+        signal_rows.write(
             **common,
             signal="eq_accruals",
             as_of=as_of,
@@ -234,7 +246,7 @@ def write_signals(
             for x in g.readings[-3:]
         )
         kw = dict(value=round(r.gap_pp, 2)) if r.gap_pp is not None else {}
-        write_signal(
+        signal_rows.write(
             **common,
             signal=name,
             as_of=as_of,
@@ -263,7 +275,7 @@ def write_signals(
             f"{quality.M_CUT} (D-M04-14){mark}"
         )
         if ms.state == "not_meaningful":
-            write_signal(
+            signal_rows.write(
                 **common,
                 signal="mscore",
                 as_of=as_of,
@@ -272,7 +284,7 @@ def write_signals(
                 sources=msrc,
                 info=every,
             )
-            write_signal(
+            signal_rows.write(
                 **common,
                 signal="mscore_sgi1",
                 as_of=as_of,
@@ -283,7 +295,7 @@ def write_signals(
             )
             out["mscore"] = out["mscore_sgi1"] = "not_meaningful"
         else:
-            write_signal(
+            signal_rows.write(
                 **common,
                 signal="mscore",
                 as_of=as_of,
@@ -293,7 +305,7 @@ def write_signals(
                 sources=msrc,
                 info=every,
             )
-            write_signal(
+            signal_rows.write(
                 **common,
                 signal="mscore_sgi1",
                 as_of=as_of,
@@ -311,7 +323,7 @@ def write_signals(
     else:
         fsrc = [_src(v) for v in fs.inputs.used] or base_src
         if fs.state == "not_meaningful":
-            write_signal(
+            signal_rows.write(
                 **common,
                 signal="misstate_f",
                 as_of=as_of,
@@ -324,7 +336,7 @@ def write_signals(
         else:
             comp = ", ".join(f"{k} {v:.3f}" for k, v in fs.components.items())
             subs = fs.inputs.method()
-            write_signal(
+            signal_rows.write(
                 **common,
                 signal="misstate_f",
                 as_of=as_of,
@@ -352,7 +364,7 @@ def write_signals(
             top = max(mine, key=lambda x: abs(x.share or 0))
             text = top.band + ("+recurring" if recurrence else "")
             kw = dict(value=round(top.share * 100, 3)) if top.share is not None else {}
-            write_signal(
+            signal_rows.write(
                 **common,
                 signal="estimate_share",
                 as_of=top.filed,
@@ -375,7 +387,7 @@ def write_signals(
             )
             out["estimate_share"] = text
         elif f is not None and _text_stored(engine, f[0]):
-            write_signal(
+            signal_rows.write(
                 **common,
                 signal="estimate_share",
                 as_of=as_of,
@@ -410,7 +422,7 @@ def write_signals(
             if (d := _filed(engine, a))
         ] or base_src
         kw = dict(value=round(sp.ratio, 4)) if sp.ratio is not None else {}
-        write_signal(
+        signal_rows.write(
             **common,
             signal="special_items",
             as_of=as_of,
@@ -637,6 +649,7 @@ def company_quality(
                 cq.special,
                 now.date().isoformat(),
                 tracked,
+                cq.dropped,
             )
         if queue_items and not cq.q.excluded:
             cq.proposals = propose(
@@ -710,4 +723,5 @@ def local_lines(qp: QualityPass, seconds: float = 0.0) -> list[str]:
         + f"; {qp.flushed} overflow item(s) flushed"
     ]
     lines += [f"  {c.ticker}: error — {c.error}" for c in qp.companies.values() if c.error]
+    lines += signal_rows.lines([d for c in qp.companies.values() for d in c.dropped])
     return lines

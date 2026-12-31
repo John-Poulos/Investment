@@ -59,6 +59,7 @@ HORIZON_DAYS = 365  # credit must mature beyond 12 months after the balance shee
 CREDIT_ASOF_DAYS = 45  # a confirmed line counts for the balance sheet it was stated for
 FOREIGN_MONTHS = 16  # D-M04-36
 NEAR = 10
+STALE_DAYS = 100  # cash flows older than the balance sheet by more than a quarter (D-M04-119)
 GATE_ITEMS = ("1.03", "2.04", "3.01")  # D-M04-37
 STATES = ("pass", "warn", "fail", "incomplete", "not_applicable")
 SEVERITY = {"pass": 0, "warn": 1, "incomplete": 2, "fail": 3}
@@ -515,13 +516,15 @@ def _debt12(
         if cp is not None:
             text += f" (commercial paper {money(cp.value)} inside, not added twice)"
     elif ltdc is not None:
-        base = float(ltdc.value) + (float(stb.value) if stb is not None else 0.0)
+        # ShortTermBorrowings holds the commercial paper; without it the paper is added
+        other, name = (stb, "ShortTermBorrowings") if stb is not None else (cp, "CommercialPaper")
+        base = float(ltdc.value) + (float(other.value) if other is not None else 0.0)
         text = f"LongTermDebtCurrent {money(ltdc.value)}" + (
-            f" + ShortTermBorrowings {money(stb.value)}" if stb is not None else ""
+            f" + {name} {money(other.value)}" if other is not None else ""
         )
-        used += [p for p in (ltdc, stb) if p is not None]
-        if cp is not None:
-            text += " (commercial paper not added)"
+        used += [p for p in (ltdc, other) if p is not None]
+        if cp is not None and stb is not None:
+            text += f" (commercial paper {money(cp.value)} inside, not added twice)"
     elif stb is not None:
         base, text = float(stb.value), f"ShortTermBorrowings {money(stb.value)}"
         used.append(stb)
@@ -804,7 +807,12 @@ def _liquidity_and_burn(
             g.missing.append("operating cash flow for the last two quarters")
             g.gate_inputs.append(("operating_cash_flow", "no quarterly OCF found"))
             return
-        if not _near(last_q.end, b, 100):
+        if (_d(b) - _d(last_q.end)).days > STALE_DAYS:
+            why = f"operating cash flow ends {last_q.end}, balance sheet {b}"
+            g.missing.append(f"{why}: older than {STALE_DAYS} days, not paired (D-M04-119)")
+            g.gate_inputs.append(("operating_cash_flow", why))
+            return
+        if not _near(last_q.end, b, NEAR):
             g.input_age = f"cash flows as of {last_q.end}"
         chain = _quarter_chain(ocf_q, last_q.end)
         if len(chain) < 2:
@@ -1006,7 +1014,9 @@ def _legal(engine, g: Gate, as_of: str, calendar: bool) -> None:
     else:
         stale = [r for r in rows if r["status"] == "stale"]
         g.filing_status = (
-            (
+            f"stale: {stale[0]['form']} period {stale[0]['period_end']}, {stale[0]['note']}"
+            if stale and "unknown since" in (stale[0]["note"] or "")  # index unread, D-SEC-36
+            else (
                 "stale: " + f"{stale[0]['form']} period {stale[0]['period_end']} not "
                 f"yet due ({stale[0]['due_date']})"
             )

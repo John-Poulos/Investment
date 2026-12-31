@@ -107,3 +107,15 @@ Updated: 2026-10-13 · Read at the start of every module build. One line each, w
 - An owner confirmation that later work builds on (peer sets) must stay editable and allow "none": reopen it as a new review item rather than editing in place, so history is kept, and let an empty answer read "missing: none confirmed", not as a statistics fallback (M04 Part 2, D-UI-25).
 - Peer comparisons need the same formula on both sides: recompute the company's own value with the peer function (same tag, same period basis) instead of comparing its display row with peer values (M04 Part 2: capex on the PP&E tag for both).
 - A test that calls an owner script with a subcommand that is "not built yet" runs it for real once it is built (M04 Part 1b: 9 SEC requests against the real data folder). Tests call only unbuilt subcommands or pure functions, and `tests/conftest.py` fails any `requests` call in a test not marked `live`.
+
+## Audit fixes (2026-12-31)
+- "Missing" and "not published yet" look the same: write a day off only from a calendar or after a long wait, and never say that nothing was filed beyond the days read (D-SEC-33, D-SEC-36).
+- Store progress in the same transaction as the work it creates; a status saved only at the end of a run repeats the same failure for ever (D-SEC-34).
+- A signal's `as_of` can go backwards (a due date, then an earlier filing day), so the newest row may be a resolved state: withdraw later-dated rows when the state is recomputed (D-M04-110).
+- One short vendor reply is no proof that data was withdrawn: confirm with the full history before deleting, and prove that a refetch covers what is stored (D-STO-42).
+- A parser version bump re-reads everything and must not undo an owner answer: store answers as owner rows (D-M02-65).
+- Find prior years by date, never by list position; never subtract values taken from two different tags (D-M04-111, D-M04-116).
+- A word list that sets an amount or a row aside needs tests with the filer's own wording beside those words, not only the misread it was written for (D-M05-28).
+- A tag added to a sum needs a check that it is not the same line tagged twice (preferred stock in EV).
+- `git stash` is shared by all worktrees: never use it while agents work in parallel.
+- Two branches that each pass can fail together: run the full suite on the combined branch.

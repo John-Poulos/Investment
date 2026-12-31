@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from engine.financials import shares, status, step
+from engine import m01_rules
+from engine.financials import distress, shares, status, step
 from engine.refresh import IndexEntry, facts_due
 from engine.sec import cover
 from engine.sec.asof import facts_as_of, is_foreign_filer
@@ -26,6 +27,7 @@ from engine.sec.xbrl_facts import (
     get_series,
     rebuild_series,
     store_concept,
+    store_facts,
     sync_facts,
 )
 from engine.signals import Source, write_signal
@@ -340,6 +342,29 @@ def test_not_a_cover_falls_back_to_basic_weighted_average(dbs, clock):
     assert row.values[0].note.startswith("basic weighted average (no cover count)")
 
 
+@pytest.mark.parametrize(("filed", "want"), [("2024-08-20", 25_000), ("2024-08-01", 250_000)])
+def test_a_count_filed_after_the_split_is_not_split_again(dbs, filed, want):
+    """AUD-37: the split (2024-08-08 ×10) falls between the period end and the filing."""
+    engine, _ = dbs
+    cik = "0000099999"
+    for tag, start in (("WeightedAverageNumberOfSharesOutstandingBasic", "2024-04-01"),
+                       ("CommonStockSharesOutstanding", None)):  # fmt: skip
+        row = {"end": "2024-06-30", "val": 25_000, "accn": "0000099999-24-000001",
+               "form": "10-Q", "filed": filed} | ({"start": start} if start else {})  # fmt: skip
+        engine.execute("BEGIN")
+        store_facts(engine, cik, {"facts": {"us-gaap": {tag: {"units": {"shares": [row]}}}}})
+        engine.execute("COMMIT")
+    rebuild_series(engine, cik)
+    engine.execute("INSERT INTO price_fetch (symbol, cik) VALUES ('ZZZ', ?)", (cik,))
+    engine.execute("INSERT INTO price_bar (symbol, date, close, split_factor, source, fetched_at) "
+                   "VALUES ('ZZZ', '2024-08-08', 100, 10, 'tiingo', 'x')")  # fmt: skip
+    for concept in ("shares_basic_wavg", "shares_period_end"):
+        assert shares.series_values(engine, cik, concept)[0].value == want
+    assert shares.basic_fallback(engine, cik, "2024-06-30").value == want
+    n, label, *_ = distress.share_fallback(engine, cik, "2024-09-30")
+    assert n == want and ("split-adjusted" in label) == (want == 250_000)
+
+
 def test_implied_float_is_float_over_close(dbs):
     engine, _ = dbs
     load(engine, NVTA, "nvta_dei_EntityPublicFloat_20261012.json")
@@ -448,6 +473,26 @@ def test_local_pass_writes_status_rows_and_signals(dbs):
     cov = engine.execute("SELECT * FROM signal WHERE signal = 'shares_cover'").fetchall()
     assert cov[0]["value"] == 267_014_064 and "info (weight 0)" in cov[0]["method"]
     assert engine.execute("SELECT count(*) FROM filing_status").fetchone()[0] == 9
+
+
+def test_a_report_ingested_after_its_due_date_replaces_the_overdue_row(dbs):
+    """AUD-14: filed on time, stored late; the overdue row dated on the due date must go."""
+    engine, _ = dbs
+    invitae(engine)
+    run = datetime(2024, 3, 20, tzinfo=UTC)
+    step.run_local_part(engine, None, {"NVTA": NVTA}, run)
+    assert m01_rules.read_m04(engine, NVTA).filing.text == "overdue"
+    filing(engine, NVTA, "K23", "10-K", "2024-03-14", "2023-12-31")
+    lines = step.run_local_part(engine, None, {"NVTA": NVTA}, run)
+    row = m01_rules.read_m04(engine, NVTA).filing
+    assert (row.text, row.as_of) == ("current", "2024-03-14")
+    assert any("withdrawn (now current): overdue 2024-03-15" in x for x in lines)
+    # an extended due date can fall after the next quarter's end: `stale` is then dated earlier
+    write_signal(engine, cik=NVTA, module_id="M04", signal="filing_status", as_of="2024-04-15",
+                 value_text="overdue", method="m", sources=[Source("a", "2024-03-14")])  # fmt: skip
+    step.run_local_part(engine, None, {"NVTA": NVTA}, datetime(2024, 4, 20, tzinfo=UTC))
+    row = m01_rules.read_m04(engine, NVTA).filing
+    assert (row.text, row.as_of) == ("stale", "2024-03-30")
 
 
 # --- Facts sync trigger (SB.11) ----------------------------------------------------------------

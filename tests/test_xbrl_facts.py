@@ -29,8 +29,16 @@ Q1_25 = ("2024-09-29", "2024-12-28")
 
 def f(period, val, accn, filed, form="10-Q"):
     start, end = period
-    return {"start": start, "end": end, "val": val, "accn": accn, "fy": 2024, "fp": "Q1",
-            "form": form, "filed": filed}  # fmt: skip
+    return {
+        "start": start,
+        "end": end,
+        "val": val,
+        "accn": accn,
+        "fy": 2024,
+        "fp": "Q1",
+        "form": form,
+        "filed": filed,
+    }
 
 
 def inst(end, val, accn, filed, form="10-K"):
@@ -279,3 +287,50 @@ def test_same_period_with_two_start_dates_keeps_one_point(make_client, dbs, cloc
     assert "also reported as 2023-10-01..2024-09-28 = 400" in fy[0].method
     q1 = [r for r in get_series(engine, CIK, "revenue", "Q") if r.end == Q1[1]]
     assert len(q1) == 1 and "also reported as" in q1[0].method
+
+
+# --- Derived quarters from one tag only (AUD-36, D-M04-116) ----------------------------------
+
+
+def _ytd(tag, end, value, filed, start="2024-01-01"):
+    return {
+        "taxonomy": "us-gaap",
+        "tag": tag,
+        "unit": "USD",
+        "period_start": start,
+        "period_end": end,
+        "value": value,
+        "accession": f"A{filed}",
+        "filed": filed,
+    }
+
+
+NEW_TAG = "RevenueFromContractWithCustomerExcludingAssessedTax"
+
+
+def _quarters(rows, **kw):
+    from engine.sec.xbrl_facts import CONCEPT_BY_NAME, points_from_rows
+
+    r = points_from_rows(CONCEPT_BY_NAME["revenue"], rows, **kw)
+    return {p.end: p for p in r.points if p.ptype == "Q"}
+
+
+def _nine_months(tag):
+    return [_ytd(tag, "2024-03-31", 90, "2024-05-01"), _ytd(tag, "2024-06-30", 180, "2024-08-01"),
+            _ytd(tag, "2024-09-30", 270, "2024-11-01")]  # fmt: skip
+
+
+@pytest.mark.parametrize("first_any_tag", [False, True])
+def test_q4_is_not_the_difference_of_two_tags(first_any_tag):
+    # 90, 90, 90 of customer contracts; the year is total revenues (400), not 360
+    rows = [*_nine_months(NEW_TAG), _ytd("Revenues", "2024-12-31", 400, "2025-02-15")]
+    q = _quarters(rows, first_any_tag=first_any_tag)
+    assert [q[e].latest.value for e in sorted(q)] == [90, 90, 90] and "2024-12-31" not in q
+
+
+@pytest.mark.parametrize("first_any_tag", [False, True])
+def test_q4_uses_the_tag_both_periods_share(first_any_tag):
+    rows = [*_nine_months("Revenues"), *_nine_months(NEW_TAG),
+            _ytd("Revenues", "2024-12-31", 360, "2025-02-15")]  # fmt: skip
+    p = _quarters(rows, first_any_tag=first_any_tag)["2024-12-31"]
+    assert (p.first.value, p.latest.value) == (90, 90) and "us-gaap:Revenues" in p.method

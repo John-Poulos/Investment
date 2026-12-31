@@ -235,7 +235,15 @@ def _special(sp: special.Special) -> dict:
         "years": [
             {
                 "label": y.label,
-                "tags": ", ".join(f"{w} {quality.money(v)}M" for w, v, _ in y.tags) or "—",
+                "tags": "; ".join(
+                    x
+                    for x in (
+                        ", ".join(f"{w} {quality.money(v)}M" for w, v, _ in y.charges),
+                        y.reversal_text,
+                    )
+                    if x
+                )
+                or "—",
                 "text": [
                     (p, q, quality.money(a) + "M" if a is not None else "") for p, q, _, a in y.text
                 ],

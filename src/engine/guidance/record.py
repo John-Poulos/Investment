@@ -16,7 +16,9 @@ local pass of every refresh (0 SEC requests).
   when **above** the high end (a ceiling is their high end, a floor is unscored); tax rate
   and other income are **unscored: not a performance target** (still shown);
 - capex is scored only on an exact M02 recipe; an approximate recipe or an unmapped clause
-  reads **unscored: capex recipe approximate (<clause>)** (Microsoft FY2026 Q4);
+  reads **unscored: capex recipe approximate (<clause>)** (Microsoft FY2026 Q4); a guide
+  stored without a clause uses the company's stated figure or nearest known clause, else is
+  **unscored: capex definition not stated by the company** (D-M02-68);
 - otherwise **hit**; the actual is on the guide's own
   basis: GAAP (and "unspecified", labelled) from first-filed facts via `facts_as_of`;
   non-GAAP needs the stated reconciliation, not stored yet → missing; capex from M02's
@@ -55,7 +57,14 @@ from datetime import date
 from engine.calls.transcripts import last_quarter
 from engine.guidance.changes import changes_for
 from engine.guidance.parse import CAPEX_WORDS
-from engine.moneyflow.actuals import Book, actual_for, overrides_by_cik, recipe_for
+from engine.moneyflow.actuals import (
+    NO_DEFINITION,
+    Book,
+    actual_for,
+    guide_definition,
+    overrides_by_cik,
+    recipe_for,
+)
 from engine.moneyflow.guided import NO_OUTLOOK, RESULTS_MIN_DAYS, freshness
 from engine.moneyflow.periods import fiscal_year_end, span_of
 from engine.moneyflow.stated import stated_for
@@ -321,9 +330,12 @@ def gaap_actual(
     return ActualValue(None, why=f"no actual mapped for {metric}")
 
 
-def capex_actual(book: Book, period: str, clause, override, stated) -> ActualValue:
+def capex_actual(book: Book, period: str, clause, override, stated, stated_on: str) -> ActualValue:
     """M02's guided-vs-actual capex; scored only when the recipe is exact (D-M04-3): an
-    approximate recipe or an unmapped clause gives "capex recipe approximate (<clause>)"."""
+    approximate recipe or an unmapped clause gives "capex recipe approximate (<clause>)". A
+    guide without a clause takes the company's definition per D-M02-68, else is unscored."""
+    d = guide_definition(book, period, clause, stated_on, override, stated)
+    clause = d.clause
     recipe = recipe_for(clause, override)
     a = actual_for(book, period, clause, override, stated)
     rv = a.recipe
@@ -337,11 +349,20 @@ def capex_actual(book: Book, period: str, clause, override, stated) -> ActualVal
             "",
             f"capex recipe approximate ({what})",
         )
+    if d.unscored:
+        return ActualValue(
+            float(a.shown) if a.shown is not None else None,
+            f"{a.label} (M02 guided-vs-actual)",
+            "",
+            d.unscored,
+        )
     if a.shown is None:
         return ActualValue(None, why="no capex actual for the period yet (M02 recipe)")
     ref = a.recipe.how if a.recipe and a.source == "recipe" else (
         f"stated {a.stated.accession}" if a.stated else ""
     )  # fmt: skip
+    if d.source:
+        ref += f" · {d.source}"
     return ActualValue(float(a.shown), f"{ref} · {a.label} (M02 guided-vs-actual)", "")
 
 
@@ -368,7 +389,7 @@ def _score_one(r: sqlite3.Row, actual: ActualValue) -> tuple[str, str]:
         return "unscored", "not a performance target (D-M04-84)"
     if r["kind"] == "direction":
         return "unscored", "direction only"
-    if actual.why.startswith("capex recipe approximate"):
+    if actual.why == NO_DEFINITION or actual.why.startswith("capex recipe approximate"):
         return "unscored", actual.why
     if r["metric"] in COST:
         return _score_cost(r, actual)
@@ -450,7 +471,7 @@ def score(
             if book is None:
                 book, stated = Book(engine, cik), stated_for(engine, cik)
                 override = overrides_by_cik(engine).get(cik)
-            act = capex_actual(book, period, r["clause"], override, stated)
+            act = capex_actual(book, period, r["clause"], override, stated, r["stated_on"])
         elif basis == "non-GAAP":
             act = ActualValue(None, why="non-GAAP: the stated reconciliation is not stored yet")
         else:

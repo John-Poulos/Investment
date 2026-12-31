@@ -221,7 +221,10 @@ def share_fallback(
         if not pts:
             continue
         p = max(pts, key=lambda x: (x.end, x.ptype == "Q"))
-        factor, split = shares.split_note(engine, cik, p.end)
+        if concept == "shares_cover":
+            factor, split = shares.split_note(engine, cik, p.end)
+        else:
+            factor, split = shares.restated_note(engine, cik, p.end, p.filed)
         extra = f"; {split}" if factor != 1.0 else ""
         return (
             float(p.value) * factor,

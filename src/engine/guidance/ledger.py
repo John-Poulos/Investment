@@ -8,14 +8,16 @@ table) is stored once; different values keep the first and open a
 parse open a `guidance_unparsed` review item with the exact sentence; so does a
 full-year period that ended before the release (a reported actual, not guidance).
 Rows the owner entered by hand (source 'owner', review queue) survive re-scans and
-take precedence; items the owner already resolved are not re-opened.
+take precedence; items the owner already resolved are not re-opened. A value the owner
+chose with "keep other" is an owner row too, and answers given before that rule are
+re-applied from the resolved review item (D-M02-65, audit fix AUD-23).
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 
@@ -52,6 +54,7 @@ class ScanResult:
     items: int
     unparsed: int
     conflicts: int
+    kept_other: int = 0  # earlier "keep other" answers made permanent in this scan
 
 
 def earnings_releases(engine: sqlite3.Connection, corpus: sqlite3.Connection) -> list[Release]:
@@ -125,6 +128,117 @@ def _consistent(a: Value, b: Value) -> bool:
         if x.kind in ("point", "approx") and y.point is not None and x.low == y.point:
             return True
     return False
+
+
+def conflict_key(payload: dict, reason: str) -> tuple[str, str, str]:
+    """(metric, basis, period) of a guidance_conflict item; the oldest items carry it only
+    in their reason: "<metric> <basis> <period ...>: two different values"."""
+    if "key" in payload:
+        m, b, per = payload["key"]
+        return m, b, per
+    head = reason.split(":")[0].split()
+    return head[0], head[1], " ".join(head[2:])
+
+
+def _owner_row(engine: sqlite3.Connection, release: Release, key: tuple[str, str, str]) -> bool:
+    return (
+        engine.execute(
+            "SELECT 1 FROM guidance WHERE accession = ? AND filename = ? AND metric = ? "
+            "AND basis = ? AND period = ? AND source = 'owner'",
+            (release.accession, release.filename, *key),
+        ).fetchone()
+        is not None
+    )
+
+
+def _kept_other(
+    engine: sqlite3.Connection, release: Release, wrong: set[tuple[int, str, str]]
+) -> dict[tuple[str, str, str], dict]:
+    """The owner's "keep other" answers of this document that no owner row holds yet: key →
+    item payload. The latest answer per key counts; a value marked wrong since is left out."""
+    latest: dict[tuple[str, str, str], tuple[str, dict]] = {}
+    for r in engine.execute(
+        "SELECT reason, payload, resolution FROM review_queue WHERE kind = 'guidance_conflict' "
+        "AND resolved_at IS NOT NULL AND json_extract(payload, '$.accession') = ? "
+        "AND json_extract(payload, '$.filename') = ? ORDER BY resolved_at, item_id",
+        (release.accession, release.filename),
+    ):
+        p = json.loads(r["payload"])
+        if not p.get("cross"):  # release vs call: the release stands, never "keep other"
+            latest[conflict_key(p, r["reason"])] = (r["resolution"], p)
+    return {
+        key: p
+        for key, (resolution, p) in latest.items()
+        if resolution == "keep_other"
+        and (p["other_offsets"][0], key[0], key[2]) not in wrong
+        and not _owner_row(engine, release, key)
+    }
+
+
+def _same_sentence(payload: dict) -> bool:
+    """Both values of the conflict stand in one sentence: its offset cannot tell them apart."""
+    return payload.get("kept_offsets", [None])[0] == payload["other_offsets"][0]
+
+
+def other_item(items: list[Item], key: tuple[str, str, str], payload: dict) -> Item | None:
+    """The parsed item holding the "other" value of a conflict, None when it is not read."""
+    match = [
+        i
+        for i in items
+        if i.quote_start == payload["other_offsets"][0] and (i.metric, i.basis, i.period) == key
+    ]
+    if match and _same_sentence(payload):  # the first is the kept value
+        match = [i for i in match[1:] if not _consistent(match[0].value, i.value)]
+    return match[0] if match else None
+
+
+def protect_kept_other(
+    engine: sqlite3.Connection, release: Release, wrong: set[tuple[int, str, str]]
+) -> int:
+    """Before a scan clears the parser's rows: a stored row the owner chose with "keep other"
+    becomes an owner row, value untouched (AUD-23). Returns the rows protected. With both
+    values in one sentence the stored row may be the refused one: `restore_kept_other` decides."""
+    n = 0
+    for key, p in _kept_other(engine, release, wrong).items():
+        if _same_sentence(p):
+            continue
+        n += engine.execute(
+            "UPDATE guidance SET source = 'owner' WHERE accession = ? AND filename = ? AND "
+            "metric = ? AND basis = ? AND period = ? AND quote_start = ?",
+            (release.accession, release.filename, *key, p["other_offsets"][0]),
+        ).rowcount
+    return n
+
+
+def restore_kept_other(
+    engine: sqlite3.Connection,
+    release: Release,
+    text: str,
+    sha: str,
+    items: list[Item],
+    wrong: set[tuple[int, str, str]],
+    now: str,
+) -> int:
+    """After the clear: a "keep other" answer an earlier re-scan already reverted is stored
+    again from the sentence the owner chose. When the parser no longer reads that sentence,
+    a guidance_unparsed item asks for the value; nothing is guessed. Returns rows restored."""
+    n = 0
+    for key, p in _kept_other(engine, release, wrong).items():
+        item = other_item(items, key, p)
+        if item is not None:
+            _insert(engine, release, text, sha, replace(item, source="owner"), now)
+            n += 1
+            continue
+        _review(
+            engine,
+            release,
+            "guidance_unparsed",
+            f"{' '.join(key)}: your earlier 'keep other' answer was lost in a re-scan and the "
+            "sentence is no longer read; enter its value",
+            {"text": p.get("other", ""), "offsets": p["other_offsets"]},
+            now,
+        )
+    return n
 
 
 def _clear(engine: sqlite3.Connection, release: Release) -> None:
@@ -277,10 +391,12 @@ def scan_release(
 
     engine.execute("BEGIN")
     try:
-        _clear(engine, release)
         from engine.guidance.labels import wrong_keys
 
         wrong = wrong_keys(engine, release.accession, release.filename)
+        kept_other = protect_kept_other(engine, release, wrong)
+        _clear(engine, release)
+        kept_other += restore_kept_other(engine, release, text, sha, parsed.items, wrong, at)
         kept: dict[tuple[str, str, str], Item] = {}
         conflicts = 0
         past = 0
@@ -304,12 +420,8 @@ def scan_release(
             if (item.quote_start, item.metric, item.period) in wrong:
                 continue  # the owner labelled this wrong (D-M02-24)
             key = (item.metric, item.basis, item.period)
-            if engine.execute(
-                "SELECT 1 FROM guidance WHERE accession = ? AND filename = ? AND metric = ? "
-                "AND basis = ? AND period = ? AND source = 'owner'",
-                (release.accession, release.filename, *key),
-            ).fetchone():
-                continue  # the owner entered this one by hand; it takes precedence
+            if _owner_row(engine, release, key):
+                continue  # the owner entered or chose this one; it takes precedence
             first = kept.get(key)
             if first is None:
                 kept[key] = item
@@ -375,7 +487,8 @@ def scan_release(
     except Exception:
         engine.execute("ROLLBACK")
         raise
-    return ScanResult(release, outcome, parsed.candidates, len(kept), len(seen) + past, conflicts)
+    return ScanResult(release, outcome, parsed.candidates, len(kept), len(seen) + past, conflicts,
+                      kept_other)  # fmt: skip
 
 
 def scan_all(

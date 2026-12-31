@@ -11,9 +11,11 @@ never interpolated, never zero):
 
 - fewer than 7 → `short_history` (7–9 → "short window" in the method);
 - ROIC > hurdle (8%†) in ≥ 80%† of them → `persistent`;
-- else the window median > hurdle **and** ≥ 1 of the last 3 computable years above it →
+- else the window median > hurdle **and** ≥ 1 of the last 3 fiscal years above it →
   `through_cycle` (the guard keeps a decline like INTC's out; D32: built on MU's memory
   cycle, so a single boom elsewhere can lift the median — checked at tuning);
+  the last 3 are calendar-consecutive fiscal years up to the newest one: with fewer than 2 of
+  them computable the guard cannot be tested → `short_history` (D-M06-16, audit fix AUD-50);
 - else `weak`;
 - average invested capital ≤ 0 in most of the window's years → `not_meaningful`;
 - a model tag fund, financial (incl. untagged SIC 6000–6999 via `models.route`), reit,
@@ -32,6 +34,7 @@ from __future__ import annotations
 import sqlite3
 import statistics
 from dataclasses import dataclass, field
+from datetime import date
 
 from engine.financials import models as models_mod
 from engine.financials import trends
@@ -94,18 +97,37 @@ class Reading:
     recent_n: int
 
 
-def classify(values: list[float], hurdle: float, p: Params) -> Reading:
-    """Rule 1 on the window's computable ROIC values, oldest first."""
+RECENT_MIN = 2  # computable years needed among the last `recent_years` (D-M06-16)
+
+
+def recent_values(years: list[Year], p: Params) -> list[float]:
+    """ROIC of the computable years among the last `recent_years` fiscal years, counted back
+    from the newest year by date: a year that is not stored is a gap, never skipped over."""
+    if not years:
+        return []
+    newest = date.fromisoformat(years[-1].end)
+    span = 366 * (p.recent_years - 1) + 20  # 52/53-week year ends drift by days
+    return [y.roic for y in years
+            if y.usable and (newest - date.fromisoformat(y.end)).days <= span]  # fmt: skip
+
+
+def classify(
+    values: list[float], hurdle: float, p: Params, recent: list[float] | None = None
+) -> Reading:
+    """Rule 1 on the window's computable ROIC values, oldest first. `recent` = those of the
+    last `recent_years` fiscal years (default: the values have no gap)."""
     n = len(values)
     above = sum(v > hurdle for v in values)
     share = above / n if n else None
     med = statistics.median(values) if n else None
-    recent = values[-p.recent_years :]
+    recent = values[-p.recent_years :] if recent is None else recent
     ra = sum(v > hurdle for v in recent)
     if n < p.min_years:
         state = "short_history"
     elif above >= p.persistent_share * n - 1e-9:
         state = "persistent"
+    elif med is not None and med > hurdle and len(recent) < min(RECENT_MIN, p.recent_years):
+        state = "short_history"  # the decline guard cannot be tested
     elif med is not None and med > hurdle and ra >= 1:
         state = "through_cycle"
     else:
@@ -177,9 +199,14 @@ class Quant:
             head = (f"{self.state}: ROIC > {p.hurdle:.0%}† in {r.above} of {r.n} fiscal years "
                     f"({_pct(r.share)}; persistent ≥ {p.persistent_share:.0%}†)")  # fmt: skip
             if r.n:
-                head += (f"; window median {_pct(r.median, 1)}; last {r.recent_n} years above: "
-                         f"{r.recent_above}")  # fmt: skip
+                head += (f"; window median {_pct(r.median, 1)}; last {p.recent_years} fiscal "
+                         f"years: {r.recent_above} above of {r.recent_n} computable")  # fmt: skip
             parts.append(head)
+            if self.state == "short_history" and r.n >= p.min_years:
+                parts.append(
+                    f"fewer than {RECENT_MIN} of the last {p.recent_years} fiscal years are "
+                    "computable: a recent decline cannot be ruled out (D-M06-16)"
+                )
             if self.window:
                 w = self.window
                 span = f"window {w[0].label}–{w[-1].label}"
@@ -318,10 +345,11 @@ def compute(
     if q.nm_years and len(q.nm_years) * 2 > rated:
         q.state = "not_meaningful"
         return q
-    q.reading = classify(values, p.hurdle, p)
+    recent = recent_values(q.years, p)
+    q.reading = classify(values, p.hurdle, p, recent)
     q.state = q.reading.state
     if q.state != "short_history":
-        q.sensitivity = [(h, classify(values, h, p))
+        q.sensitivity = [(h, classify(values, h, p, recent))
                          for h in (p.hurdle - p.band_pp, p.hurdle + p.band_pp)]  # fmt: skip
     q.near_hurdle = [y.label for y in q.window if abs(y.roic - p.hurdle) <= p.band_pp + 1e-12]
     return q

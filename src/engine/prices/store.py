@@ -4,7 +4,14 @@ Update rule per symbol:
 - first fetch: full history (one request);
 - later: from 5 days before the last stored bar (re-checks recent corrections);
 - if a newly fetched bar carries a dividend or split, the full history is fetched
-  again, because the provider recomputes every earlier adjusted price.
+  again, because the provider recomputes every earlier adjusted price; the same when a bar
+  of the overlap comes back with another adjusted close, dividend or split factor (an
+  adjustment posted late, D-STO-43).
+- bars dated on a computed NYSE holiday are not stored; a stored bar that the reply leaves
+  out between its first and last date was withdrawn and is removed (D-STO-42), but a short
+  reply is not believed alone: the full history is fetched and decides.
+- a full history replaces the stored one only when it still covers it: an empty or cut
+  reply is a failure and deletes nothing.
 A throttle or budget stop ends a batch; the remaining symbols wait for the next run.
 Charts read adjusted prices; raw prices are kept for audit.
 """
@@ -17,6 +24,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from engine.calendars import nyse_holiday
 from engine.prices.tiingo import TiingoClient
 from engine.sec.client import iso
 from engine.sec.results import Failed, NotFound, Ok
@@ -71,6 +79,112 @@ def _event(row: dict[str, Any]) -> bool:
     div = Decimal(str(row.get("divCash") or 0))
     split = Decimal(str(row.get("splitFactor") or 1))
     return div != 0 or split != 1
+
+
+ADJ_TOLERANCE = 1e-6  # relative; below it a changed adjusted close is rounding
+PURGE_FROM = "2022-01-01"  # all ten NYSE holidays were in force
+PURGE_STATE = "price_holiday_purge:1"
+
+
+def _sessions(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+    """(bars on possible trading days, dates of bars on a NYSE holiday)."""
+    kept, holidays = [], []
+    for r in rows:
+        day = str(r["date"])[:10]
+        if nyse_holiday(date.fromisoformat(day)):
+            holidays.append(day)
+        else:
+            kept.append(r)
+    return kept, holidays
+
+
+def _dates(rows: list[dict[str, Any]]) -> set[str]:
+    return {str(r["date"])[:10] for r in rows}
+
+
+def _late_adjustment(
+    engine: sqlite3.Connection, symbol: str, rows: list[dict[str, Any]]
+) -> str | None:
+    """The first already stored date whose adjusted close, dividend or split factor differs."""
+    for r in sorted(rows, key=lambda r: str(r["date"])):
+        day = str(r["date"])[:10]
+        old = engine.execute(
+            "SELECT adj_close, div_cash, split_factor FROM price_bar WHERE symbol = ? AND date = ?",
+            (symbol, day),
+        ).fetchone()
+        if old is None or r.get("adjClose") is None:
+            continue
+        new, was = float(r["adjClose"]), old["adj_close"]
+        if (
+            was is None
+            or abs(new - float(was)) > ADJ_TOLERANCE * abs(new)
+            or float(r.get("divCash") or 0) != float(old["div_cash"] or 0)
+            or float(r.get("splitFactor") or 1) != float(old["split_factor"] or 1)
+        ):
+            return day
+    return None
+
+
+def _history_problem(
+    engine: sqlite3.Connection, symbol: str, rows: list[dict[str, Any]], recent: set[str]
+) -> str | None:
+    """Why a full-history reply must not replace the stored bars, or None. A few withdrawn
+    bars are normal; an empty reply, a missing stretch or a missing newest bar is not."""
+    have = {r[0] for r in engine.execute("SELECT date FROM price_bar WHERE symbol = ?", (symbol,))}
+    have = {d for d in have if not nyse_holiday(date.fromisoformat(d))}
+    got = _dates(rows)
+    lacking = (have | recent) - got
+    if recent and (not got or max(got) < max(recent)):
+        return f"the history reply ends before the newest bar {max(recent)}"
+    if len(lacking) > max(min(5, len(have) // 4), len(have) // 100):
+        return f"the history reply lacks {len(lacking)} of {len(have)} stored bars"
+    return None
+
+
+def _withdrawn(engine: sqlite3.Connection, symbol: str, got: set[str]) -> list[str]:
+    """Stored dates between the reply's first and last date that the reply leaves out."""
+    if not got:
+        return []
+    rows = engine.execute(
+        "SELECT date FROM price_bar WHERE symbol = ? AND date BETWEEN ? AND ? ORDER BY date",
+        (symbol, min(got), max(got)),
+    )
+    return [r[0] for r in rows if r[0] not in got]
+
+
+def purge_holiday_bars(engine: sqlite3.Connection, now: datetime) -> str | None:
+    """Once: remove stored bars dated on a computed NYSE holiday since 2022 (the vendor
+    published 2026-12-25 bars and withdrew them). Returns the report line, if any."""
+    if engine.execute("SELECT 1 FROM refresh_state WHERE name = ?", (PURGE_STATE,)).fetchone():
+        return None
+    found: dict[str, list[str]] = {}
+    for r in engine.execute(
+        "SELECT date, symbol FROM price_bar WHERE date >= ? ORDER BY date, symbol", (PURGE_FROM,)
+    ):
+        if nyse_holiday(date.fromisoformat(r["date"])):
+            found.setdefault(r["date"], []).append(r["symbol"])
+    text = "; ".join(f"{d} ({', '.join(s)})" for d, s in found.items())
+    engine.execute("BEGIN")
+    try:
+        for day, symbols in found.items():
+            engine.executemany("DELETE FROM price_bar WHERE symbol = ? AND date = ?",
+                               [(s, day) for s in symbols])  # fmt: skip
+        for symbol in {s for symbols in found.values() for s in symbols}:
+            engine.execute(
+                "UPDATE price_fetch SET (first_date, last_date, bars) = (SELECT min(date), "
+                "max(date), count(*) FROM price_bar WHERE symbol = ?1) WHERE symbol = ?1",
+                (symbol,),
+            )
+        engine.execute(
+            "INSERT INTO refresh_state (name, source_ref, fetched_at, detail) VALUES (?, "
+            "'D-STO-42', ?, ?)", (PURGE_STATE, iso(now), text or "none"),
+        )  # fmt: skip
+        engine.execute("COMMIT")
+    except Exception:
+        engine.execute("ROLLBACK")
+        raise
+    n = sum(map(len, found.values()))
+    return f"removed {n} stored bars dated on a market holiday: {text}" if n else None
 
 
 @dataclass(frozen=True)
@@ -133,25 +247,48 @@ def update_symbol(
     full = full or last is None
     start = FULL_START if full else date.fromisoformat(last) - timedelta(days=OVERLAP_DAYS)
     res = client.daily(symbol, start)
-    if (
-        isinstance(res, Ok)
-        and not full
-        and any(_event(r) for r in res.data if str(r["date"])[:10] > last)
-    ):
-        full = True  # dividend or split: every earlier adjusted price changed
-        res = client.daily(symbol, FULL_START)
+    notes: list[str] = []
+    recent: set[str] = set()
+    if isinstance(res, Ok) and not full:
+        rows, _ = _sessions(res.data)
+        late = _late_adjustment(engine, symbol, rows)
+        lacking = [d for d in _withdrawn(engine, symbol, _dates(rows))
+                   if not nyse_holiday(date.fromisoformat(d))]  # fmt: skip
+        if late or lacking or any(_event(r) for r in rows if str(r["date"])[:10] > last):
+            # dividend or split, on time or late: every earlier adjusted price changed. A
+            # stored session the reply lacks: one short reply must not delete a real bar
+            if late:
+                notes.append(f"adjusted prices changed in the overlap ({late}): history refetched")
+            if lacking:
+                notes.append(f"reply without {', '.join(lacking)}: history refetched")
+            full, recent = True, _dates(rows)
+            res = client.daily(symbol, FULL_START)
     if isinstance(res, Ok):
+        rows, holidays = _sessions(res.data)
+        if full and last is not None:
+            problem = _history_problem(engine, symbol, rows, recent)
+            if problem:
+                detail = f"{problem}; stored bars kept, asked again on the next run"
+                _state(engine, symbol, cik, "failed", detail, now)
+                return SymbolUpdate(symbol, "failed", detail=detail)
+        gone = _withdrawn(engine, symbol, _dates(rows))
+        if gone:
+            notes.append(f"withdrawn bar{'s' * (len(gone) > 1)} removed: {', '.join(gone)}")
+        if holidays:
+            notes.append(f"not stored, market holiday: {', '.join(holidays)}")
         engine.execute("BEGIN")
         try:
             if full:
                 engine.execute("DELETE FROM price_bar WHERE symbol = ?", (symbol,))
-            n = write_bars(engine, symbol, res.data, now)
+            engine.executemany("DELETE FROM price_bar WHERE symbol = ? AND date = ?",
+                               [(symbol, d) for d in gone])  # fmt: skip
+            n = write_bars(engine, symbol, rows, now)
             _state(engine, symbol, cik, "ok", f"{n} bars", now, full=full)
             engine.execute("COMMIT")
         except Exception:
             engine.execute("ROLLBACK")
             raise
-        return SymbolUpdate(symbol, "ok", n, full)
+        return SymbolUpdate(symbol, "ok", n, full, "; ".join(notes))
     if isinstance(res, NotFound):
         _state(engine, symbol, cik, "not_found", "symbol not found at Tiingo", now)
         return SymbolUpdate(symbol, "not_found", detail="symbol not found at Tiingo")
@@ -166,11 +303,14 @@ def update_symbol(
 @dataclass
 class PriceReport:
     updates: list[SymbolUpdate] = field(default_factory=list)
+    purged: str | None = None  # holiday bars removed (once)
     stopped: str | None = None  # why the batch stopped early
     skipped: list[str] = field(default_factory=list)
 
     def lines(self) -> list[str]:
         out = ["", "Prices (Tiingo)"]
+        if self.purged:
+            out.append(f"  {self.purged}")
         for u in self.updates:
             extra = " (full history)" if u.full else ""
             out.append(f"  {u.symbol}: {u.outcome} {u.bars} bars{extra} {u.detail}".rstrip())
@@ -188,7 +328,7 @@ def refresh_prices(
     now: datetime,
 ) -> PriceReport:
     """Update each symbol (symbol → cik). Stops at the first throttle or budget stop."""
-    report = PriceReport()
+    report = PriceReport(purged=purge_holiday_bars(engine, now))
     todo = list(symbols.items())
     for i, (symbol, cik) in enumerate(todo):
         u = update_symbol(engine, client, symbol, cik, now)

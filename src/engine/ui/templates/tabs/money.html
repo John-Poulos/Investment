@@ -133,6 +133,7 @@
 {% endif %}
 
 <h2 style="margin-top:16px">Remaining performance obligations (RPO)</h2>
+{% if m.rpo.stale %}<p class="note"><strong>Not current:</strong> {{ m.rpo.stale }}. The rows below are history.</p>{% endif %}
 {% if m.rpo.reported %}
 <table class="data">
   <tr><th>Quarter end</th><th class="num">RPO</th><th class="num">vs a year earlier</th></tr>

@@ -263,7 +263,8 @@ def line(r: NameResult) -> str:
         rd = q.reading
         med = f"{rd.median * 100:.1f}%" if rd.median is not None else "—"
         qtext = (f"{q.state} {_share(rd.share)} ({rd.above}/{rd.n} > {q.params.hurdle:.0%}, "
-                 f"median {med}, last {rd.recent_n} above {rd.recent_above})")  # fmt: skip
+                 f"median {med}, last {q.params.recent_years} FY: "
+                 f"{rd.recent_above} above of {rd.recent_n})")  # fmt: skip
         sens = ", ".join(f"{h:.0%} {s.state}" for h, s in q.sensitivity)
         if sens:
             qtext += f" [±2 pp: {sens}]"

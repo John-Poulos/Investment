@@ -96,10 +96,11 @@ def week_start(now: datetime) -> datetime:
 
 
 def queued_this_week(engine: sqlite3.Connection, now: datetime) -> int:
+    """Capped items queued this week; an alert that expired while waiting took no slot."""
     marks = ",".join("?" * len(UNCAPPED))
     return engine.execute(
         f"SELECT count(*) FROM review_queue WHERE module_id = ? AND created_at >= ? "
-        f"AND kind NOT IN ({marks})",
+        f"AND kind NOT IN ({marks}) AND coalesce(resolution, '') != 'expired'",
         (MODULE, iso(week_start(now)), *UNCAPPED),
     ).fetchone()[0]
 

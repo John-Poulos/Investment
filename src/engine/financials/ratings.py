@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from engine.financials import queue
-from engine.financials.text import clean, sentences
+from engine.financials.text import clean, modal_re, sentences
 from engine.sec.client import iso
 from engine.sec.identity import normalize_cik
 
@@ -99,7 +99,7 @@ ACTIONS = (
         ),
     ),
 )
-HYPOTHETICAL = re.compile(r"\b(?:if|may|could|would|might|should|any|potential|future)\b", re.I)
+HYPOTHETICAL = modal_re("if", "could", "would", "might", "should", "any", "potential", "future")
 AGENCY = re.compile(r"Moody's|Moody’s|S&P(?: Global)?|Standard & Poor's|Fitch", re.I)
 REVIEW_ACTIONS = ("downgrade", "negative_outlook", "watch_negative")
 BASELINE_STATE = "m04_ratings_baseline:{cik}"

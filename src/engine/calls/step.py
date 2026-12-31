@@ -52,6 +52,8 @@ def run_calls_step(
                 f"capex sentences to review {sum(s.unparsed for s in calls)}, "
                 f"other sentences skipped {sum(s.skipped for s in calls)}"
             )
+        if kept := sum(r.kept_other for r in releases) + sum(s.kept_other for s in calls):
+            lines.append(f"earlier 'keep other' answers made permanent: {kept} row(s)")
         stale = labels.close_stale(engine, now)
         implausible = labels.check_plausibility(engine, now)
         audit = labels.queue_audit(engine, corpus, now)

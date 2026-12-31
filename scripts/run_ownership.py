@@ -363,6 +363,14 @@ def insiders_run(
             f"no-qualifying-buy rows {no_buy}")  # fmt: skip
         for x in c.link_log:
             log(f"    4/A kept apart: {x}")
+        if c.unscored:
+            log(f"    {step.unscored_text(c.unscored)}")
+        if c.removed:
+            log(f"    day rows removed (no longer supported): {', '.join(c.removed)}")
+        for d in c.buys + c.sales:
+            for x in d.method.split("; "):
+                if x.startswith("same trade on two related holders' forms"):
+                    log(f"    {d.day}: {x}")
         for d in c.buys:
             log(f"    buy {d.day}: {d.text} {step.money(d.value)}")
         for d in c.sales[-5:]:

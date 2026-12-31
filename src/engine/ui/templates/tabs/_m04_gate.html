@@ -24,7 +24,7 @@
   <tr><td>{{ c['facility'] }}</td><td class="num">{{ (c['amount'] / 1e6) | round(0) | int }}M</td><td>{{ c['maturity'] }}</td><td>{{ c['as_of'] }}</td>
     <td>{{ c['status'] }} <span class="muted">({{ c['origin'] }}{% if c['confirmed_by'] %}, {{ c['confirmed_by'] }} {{ (c['confirmed_at'] or '')[:10] }}{% endif %}; grade {{ c['grade'] }})</span></td>
     <td>{% if c['status'] != 'confirmed' %}<span class="muted">no ({{ c['status'] }})</span>{% elif j %}{% if j.counted %}<b>yes</b> — {{ j.why }}{% else %}no — {{ j.why }}{% endif %}{% else %}<span class="muted">no — stated for a later balance sheet</span>{% endif %}</td>
-    <td>{% if c['source_url'] %}<a href="{{ c['source_url'] }}" target="_blank" rel="noopener">{{ c['source_url'][:60] }}</a>{% else %}“{{ c['source_text'][:160] }}”{% endif %}</td>
+    <td>{% if c['source_url'] | web_url %}<a href="{{ c['source_url'] }}" target="_blank" rel="noopener">{{ c['source_url'][:60] }}</a>{% else %}“{{ (c['source_text'] or c['source_url'] or '')[:160] }}”{% endif %}</td>
     {% if viewer.is_owner %}<td>{% if c['status'] in ('confirmed', 'proposed') %}<form method="post" action="/m04/gate/{{ ticker }}/credit-line/{{ c['line_id'] }}/withdraw"><button class="btn" type="submit">Withdraw</button></form>{% endif %}</td>{% endif %}</tr>
   {% endfor %}
 </table>

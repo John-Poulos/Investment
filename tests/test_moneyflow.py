@@ -536,3 +536,150 @@ def test_freshness_skips_an_operating_update_filed_days_after_quarter_end(dbs):
                    "VALUES ('deliveries', ?, '8-K', '2026-10-02', '2.02,9.01', 'n')", (CIK,))  # fmt: skip
     f = freshness(engine, CIK, "CY2026", TODAY)
     assert f.state == "call unavailable — not checked" and "2026-07-22" in f.why
+
+
+# --- audit fixes AUD-33, AUD-34 (D-M02-67, D-M02-68) ----------------------------------------
+
+
+def _call(text, anchor=(2026, 4), prepared=True):
+    spans = [(0, len(text))]
+    found = stated.parse_stated(
+        text, spans, anchor, release=False, prepared=spans if prepared else ()
+    )
+    return [(f.period, f.period_how, float(f.value)) for f in found]
+
+
+def test_prepared_capex_actual_without_a_period_takes_the_calls_quarter():
+    want = [("FY2026 Q4", "call quarter", 41e9)]
+    for text in (
+        "Capital expenditures were $41 billion.",
+        "Capital expenditures were $41 billion, driven by demand for our cloud and AI offerings.",
+        "And capital expenditures, including finance leases, were $41 billion, up 69% year over year.",
+        "Revenue was $90 billion. Our total CapEx came in at approximately $41 billion.",
+    ):
+        assert _call(text) == want, text
+    assert _call("Capital expenditures were $41 billion.", prepared=False) == []  # Q&A answer
+    assert _call("Capital expenditures were $41 billion.", anchor=None) == []
+
+
+def test_prepared_capex_sentences_that_may_mean_something_else_stay_unstored():
+    for text in (
+        "Capital expenditures were $24 billion a year ago.",
+        "Capital expenditures were $41 billion, compared with $24 billion in the prior year.",
+        "Capital expenditures were $140 billion over the last four quarters.",
+        "Capital expenditures were $140 billion for fiscal 2026 and 2025 combined.",
+        "Capital expenditures were $41 billion through June.",
+        "Capital expenditures for finance leases were $6 billion.",
+        "AI capital expenditures were $30 billion.",
+        "Capital expenditures were up $5 billion.",
+        "Capital expenditures were more than $41 billion.",
+        "Capital expenditures of $41 billion supported our growth.",
+        "We expect that capital expenditures were $41 billion.",
+        # the sentence before sets the full year, or another quarter
+        "Turning to the full year, revenue grew 15%. Capital expenditures were $140 billion.",
+        "Fiscal 2026 was a record. Margins rose. Capital expenditures were $140 billion.",
+        "In the third quarter we opened four regions. Capital expenditures were $35 billion.",
+    ):
+        assert [x for x in _call(text) if x[1] == "call quarter"] == [], text
+
+
+def _msft_like(engine, ppe):
+    engine.execute("UPDATE entity SET fiscal_year_end = '0630' WHERE cik = ?", (CIK,))
+    _fact(engine, "PaymentsToAcquirePropertyPlantAndEquipment", "2026-04-01", "2026-06-30", ppe,
+          accn="a-q4", filed="2026-07-29")  # fmt: skip
+
+
+def _call_doc(engine, corpus, turns, acc="AV-MSFT-2026Q4"):
+    """turns: (section label, text). Stores a transcript with its speaker sections."""
+    text = "\n".join(t for _, t in turns)
+    doc = corpus.execute(
+        "INSERT INTO document (accession, cik, filename, doc_type, url, text, sha256, fetched_at) "
+        "VALUES (?, ?, 'call.txt', 'TRANSCRIPT', 'u', ?, 'sha', 'n')", (acc, CIK, text),
+    ).lastrowid  # fmt: skip
+    at = 0
+    for label, t in turns:
+        corpus.execute(
+            "INSERT INTO section (doc_id, label, title, start_offset, end_offset) "
+            "VALUES (?, ?, '', ?, ?)", (doc, label, at, at + len(t)),
+        )  # fmt: skip
+        at += len(t) + 1
+    engine.execute(
+        "INSERT INTO call_document (accession, filename, cik, symbol, quarter, source, doc_kind, "
+        "release_accession, stated_on, added_at) VALUES (?, 'call.txt', ?, 'MSFT', 'FY2026 Q4', "
+        "'alpha_vantage', 'transcript', NULL, '2026-07-29', 'n')", (acc, CIK),
+    )  # fmt: skip
+
+
+def _capex_outcome(engine, period="FY2026 Q4", today=TODAY):
+    from engine.guidance.record import score
+
+    [o] = [o for o in score(engine, None, CIK, today) if o.period == period]
+    return o
+
+
+def test_msft_floor_is_scored_on_the_figure_stated_in_prepared_remarks(dbs):
+    engine, corpus = dbs
+    _entity(engine)
+    _msft_like(engine, 35.8e9)
+    _guid(engine, "a-q3", "FY2026 Q4", 40e9, 40e9, kind="point", bound="floor",
+          stated_on="2026-04-29", origin="call", grade="B")  # fmt: skip
+    _call_doc(engine, corpus, [
+        ("call operator", "Welcome."),
+        ("call management", "Revenue was $90 billion. Capital expenditures were $41 billion."),
+        ("call analyst", "What about CapEx?"),
+        ("call management", "Capital expenditures were $12 billion."),
+    ])  # fmt: skip
+    assert stated.scan_all(engine, corpus) == 1  # the answer to the analyst is not read
+    o = _capex_outcome(engine)
+    assert (o.outcome, o.actual) == ("hit", 41e9)
+    [g] = guided_lines(engine, CIK, TODAY)
+    assert guided_vs_actual(g) == "within guidance (≥ floor)"
+
+
+def test_inferred_quarter_far_from_an_approximate_recipe_is_doubtful(dbs):
+    """An annual total read as the call's quarter must not replace an approximate recipe."""
+    engine, _ = dbs
+    _entity(engine)
+    _msft_like(engine, 35.8e9)
+    engine.execute(
+        "INSERT INTO capex_stated (cik, accession, filename, origin, grade, period, period_how, "
+        "kind, value, stated_on, quote, quote_start, quote_end, parser_version) VALUES "
+        "(?, 'AV-1', 'c', 'call', 'B', 'FY2026 Q4', 'call quarter', 'point', 140e9, "
+        "'2026-07-29', 'q', 0, 1, 't')", (CIK,),
+    )  # fmt: skip
+    a = actual_for(Book(engine, CIK), "FY2026 Q4", "including finance leases")
+    assert (a.source, a.status, a.shown) == ("recipe", "doubtful statement", 35.8e9)
+
+
+def test_guide_without_its_definition_uses_the_nearest_known_clause(meta):
+    engine, _ = meta
+    engine.execute("DELETE FROM capex_stated")
+    # FY2025: PP&E 70.0 + principal 2.2 = 72.2
+    _guid(engine, "a-1", "FY2025", 71e9, 73e9, stated_on="2025-04-29")
+    o = _capex_outcome(engine, "FY2025")
+    assert (o.outcome, o.state) == ("unscored", "capex definition not stated by the company")
+    _guid(engine, "a-0", "FY2023", 1e9, 2e9, stated_on="2023-02-01", clause="including land")
+    _guid(engine, "a-2", "FY2026", 130e9, 145e9, stated_on="2025-10-29", clause=PRINCIPAL)
+    o = _capex_outcome(engine, "FY2025")
+    assert (o.outcome, o.actual) == ("hit", 72.2e9)
+    assert "definition from" in o.actual_ref and PRINCIPAL in o.actual_ref
+    lines = {g.period: g for g in guided_lines(engine, CIK, TODAY)}
+    g = lines["FY2025"]
+    assert g.actual.shown == 72.2e9 and guided_vs_actual(g) == "within guidance"
+
+
+def test_guide_without_definition_scored_when_stated_figures_match_ppe(meta):
+    """The company's own stated capex equals PP&E payments in another period: that is its
+    definition; without such evidence the guide stays unscored."""
+    engine, _ = meta
+    _guid(engine, "a-1", "FY2025", 71e9, 73e9, stated_on="2025-04-29")
+    [g] = guided_lines(engine, CIK, TODAY)
+    assert guided_vs_actual(g) == "not scored: capex definition not stated by the company"
+    engine.execute(
+        "INSERT INTO capex_stated (cik, accession, filename, origin, grade, period, period_how, "
+        "kind, value, stated_on, quote, quote_start, quote_end, parser_version) VALUES "
+        "(?, 'a-s', 'x', 'release', 'A', 'FY2026 Q1', 'stated', 'point', 13.0e9, '2026-04-29', "
+        "'q', 0, 1, 't')", (CIK,),
+    )  # fmt: skip
+    o = _capex_outcome(engine, "FY2025")
+    assert (o.outcome, o.actual) == ("miss", 70.0e9)

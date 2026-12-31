@@ -38,7 +38,8 @@ FACTS_BACKSTOP = timedelta(days=7)
 CACHE_TTL_S = 6 * 3600
 # facts-2 (M04 Part 1a): share series, sbc, public float, `da` and `ppe_net` fixes, tag
 # marks. Series are rebuilt from stored `fact` rows (no download): `rebuild_series`.
-PARSER_VERSION = "facts-2"
+# facts-3 (D-M04-116): a quarter derived from year-to-date values needs one tag for both.
+PARSER_VERSION = "facts-3"
 # Forms whose filing makes companyfacts due (SB.11); an XBRL 6-K counts too (see _due).
 REFRESH_FORMS = ("10-K", "10-K/A", "10-Q", "10-Q/A", "10-KT", "10-KT/A", "10-QT", "10-QT/A",
                  "20-F", "20-F/A", "40-F", "40-F/A")  # fmt: skip
@@ -473,6 +474,9 @@ def points_from_rows(
         if _unit_ok(concept, r["unit"], currency):
             by_period[(r["period_start"], r["period_end"])].append(r)
     reported: dict[tuple[str | None, str], tuple[str, Version, Version]] = {}
+    # Per period: tag rank → (first, last) row of that tag; rank of the earliest version's tag.
+    by_tag: dict[tuple[str | None, str], dict[int, tuple[Any, Any]]] = {}
+    first_rank: dict[tuple[str | None, str], int] = {}
     used: set[str] = set()
     for period, group in by_period.items():
         best = min(rank[(r["taxonomy"], r["tag"])] for r in group)
@@ -489,6 +493,11 @@ def points_from_rows(
                 first = earliest
                 tag += (f"; first filed {earliest['filed']} under "
                         f"{concept.label(earliest['taxonomy'], earliest['tag'])}")  # fmt: skip
+        for r in sorted(group, key=lambda r: (r["filed"], r["accession"])):
+            versions = by_tag.setdefault(period, {})
+            k = rank[(r["taxonomy"], r["tag"])]
+            versions[k] = (versions[k][0] if k in versions else r, r)
+        first_rank[period] = rank[(first["taxonomy"], first["tag"])]
         reported[period] = (
             tag,
             Version(first["value"], first["accession"], first["filed"]),
@@ -528,12 +537,25 @@ def points_from_rows(
                 chains[start].append((end, tag, first, latest))
         for start, chain in chains.items():
             chain.sort()
-            for (e1, _t1, f1, l1), (e2, t2, f2, l2) in zip(chain, chain[1:], strict=False):
+            for (e1, _t1, f1, _l1), (e2, _t2, f2, _l2) in zip(chain, chain[1:], strict=False):
                 q_start = _day_after(e1)
                 if classify(q_start, e2) != "Q" or e2 in quarters:
                     continue
+                # Both values under one tag, else no quarter: the difference of two tags is
+                # partly a difference of definitions (D-M04-116).
+                p1, p2 = (start, e1), (start, e2)
+                shared = by_tag[p1].keys() & by_tag[p2].keys()
+                if not shared:
+                    continue
+                k = min(shared)
+                (a1, b1), (a2, b2) = by_tag[p1][k], by_tag[p2][k]
+                if first_rank[p1] != first_rank[p2]:
+                    f1 = Version(a1["value"], a1["accession"], a1["filed"])
+                    f2 = Version(a2["value"], a2["accession"], a2["filed"])
                 first = Version(f2.value - f1.value, f2.accession, max(f1.filed, f2.filed))
-                latest = Version(l2.value - l1.value, l2.accession, max(l1.filed, l2.filed))
+                latest = Version(b2["value"] - b1["value"], b2["accession"],
+                                 max(b1["filed"], b2["filed"]))  # fmt: skip
+                t2 = concept.label(*concept.tags[k])
                 method = f"derived {start}..{e2} − {start}..{e1} ({t2})"
                 quarters[e2] = Point(q_start, e2, "Q", unit, first, latest, method)
 

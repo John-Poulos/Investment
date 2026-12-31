@@ -281,7 +281,10 @@ def part2(r: NameResult, engine, k: Known, p: Params, *, blocked, treasury, est_
     fy1, fy2 = r.est.fy1, r.est.fy2
     if not s.missing:
         base = list(getattr(s.cap, "sources", None) or [])
-        fwd = peg_mod.forward_pe(s.close.value, fy1, treasury=treasury,
+        split = (1.0, "")
+        if r.est.snap is not None:
+            split = peg_mod.split_basis(k, r.est.snap.snapshot_date, s.close.day)
+        fwd = peg_mod.forward_pe(s.close.value, fy1, treasury=treasury, split=split,
                                  sources=[*base, *r.est.sources])  # fmt: skip
         if r.est.missing:
             fwd.missing = r.est.missing
@@ -303,6 +306,8 @@ def part2(r: NameResult, engine, k: Known, p: Params, *, blocked, treasury, est_
         cap_pct=p.peg_growth_cap_pct,
         have_snapshot=r.est.snap is not None,
     )
+    if r.peg.missing and r.est.missing:  # the estimate reading's own reason
+        r.peg.missing = r.est.missing
     r.cagr = peg_mod.trailing_cagr(k, pts, r.as_of)
 
 
@@ -352,6 +357,8 @@ def build_rows(r: NameResult, p: Params) -> list[OutRow]:
         bits.append(r.flag.text())
     if hl.measure in ("val_ev_nebit", "val_p_neps") and s.nep is not None:
         bits.append(s.nep.text())
+    if hl.measure == "val_pe_ttm" and s.nonop:
+        bits.append(s.nonop)
     if s.cap is not None and getattr(s.cap, "text", ""):
         bits.append(s.cap.text)
     if s.ev_text:
@@ -664,6 +671,8 @@ def line(r: NameResult) -> str:
     bits = [f"{r.ticker} {r.as_of}: headline {head}{pc} [{r.route.basis}]", std, part2_short(r)]
     if flag:
         bits.append(flag)
+    if s.nonop:
+        bits.append("non-operating earnings")
     if r.trap:
         bits.append("VALUE-TRAP RISK")
     if s.missing:
@@ -719,7 +728,7 @@ def summary_lines(vp: ValPass) -> list[str]:
     ]
     est: dict[str, int] = {}
     pegs: dict[str, int] = {}
-    no_snap = []
+    no_snap, not_asked = [], []
     for t, rs in sorted(vp.results.items()):
         if not rs:
             continue
@@ -730,7 +739,7 @@ def summary_lines(vp: ValPass) -> list[str]:
             key = "missing" if o.missing else (o.text or "value")
             tally[key] = tally.get(key, 0) + 1
             if sig == "est_revision" and o.missing and "snapshot" in o.missing:
-                no_snap.append(t)
+                (not_asked if estimates.NOT_REQUESTED in o.missing else no_snap).append(t)
     out.append(
         "  est_revision: " + (", ".join(f"{k} {v}" for k, v in sorted(est.items())) or "—")
         + " · peg: " + (", ".join(f"{k} {v}" for k, v in sorted(pegs.items())) or "—")
@@ -738,6 +747,8 @@ def summary_lines(vp: ValPass) -> list[str]:
     if no_snap:
         out.append("  no usable estimate snapshot (missed, budget or no coverage): "
                    + ", ".join(no_snap))  # fmt: skip
+    if not_asked:
+        out.append("  estimates not requested (tracked tier): " + ", ".join(not_asked))
     if vp.params_note:
         out.append(f"  parameters: {vp.params_note}")
     out += [f"  {t}: error — {e}" for t, e in sorted(vp.errors.items())]

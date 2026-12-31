@@ -53,6 +53,9 @@ class Rpo:
     # The latest cover vs the cover a year earlier (350–380 days): None when there is no
     # point a year earlier (`short_history`).
     cover_prior: RpoRow | None = None
+    # The tag stopped: the newest RPO ends > 100 days† before the newest stored period
+    # (D-M05-29, audit fix AUD-25). The rows stay as history; no current reading is given.
+    stale: str | None = None
 
     @property
     def reported(self) -> bool:
@@ -60,7 +63,7 @@ class Rpo:
 
     @property
     def latest_vs_own(self) -> float | None:
-        if not self.rows or self.rows[-1].yoy is None or self.own_median_yoy is None:
+        if self.stale or not self.rows or self.rows[-1].yoy is None or self.own_median_yoy is None:
             return None
         return self.rows[-1].yoy - self.own_median_yoy
 
@@ -76,14 +79,25 @@ class Rpo:
     @property
     def cover_state(self) -> str | None:
         """RISING / FLAT / FALLING (±10%†), `short_history` with no cover a year earlier,
-        None when the latest cover itself is missing."""
+        None when the latest cover itself is missing or the tag stopped."""
         last = self.rows[-1] if self.rows else None
-        if last is None or last.cover is None:
+        if self.stale or last is None or last.cover is None:
             return None
         ch = self.cover_change
         if ch is None:
             return "short_history"
         return "RISING" if ch >= COVER_STEP else "FALLING" if ch <= -COVER_STEP else "FLAT"
+
+
+RPO_STALE_DAYS = 100  # † as M05's deposits and commitments: about a quarter, plus filing slack
+
+
+def _newest_period(engine: sqlite3.Connection, cik: str) -> str | None:
+    """The newest balance-sheet or revenue period stored for the company."""
+    ends = [p.end for p in get_series(engine, cik, "total_assets", "I")]
+    for ptype in ("Q", "TTM", "FY"):
+        ends += [p.end for p in get_series(engine, cik, "revenue", ptype)]
+    return max(ends, default=None)
 
 
 def _year_before(pts: list, end: str):
@@ -113,8 +127,14 @@ def rpo(engine: sqlite3.Connection, cik: str) -> Rpo:
     prior_cover = None
     if rows and rows[-1].cover is not None:
         prior_cover = _year_before([r for r in rows[:-1] if r.cover is not None], rows[-1].end)
+    stale = None
+    newest = _newest_period(engine, cik)
+    if rows and newest:
+        gap = (date.fromisoformat(newest) - date.fromisoformat(rows[-1].end)).days
+        if gap > RPO_STALE_DAYS:
+            stale = f"RPO last tagged {rows[-1].end}, before the newest period ({newest})"
     return Rpo(tuple(rows[-8:]), statistics.median(history) if len(history) >= 3 else None,
-               prior_cover)  # fmt: skip
+               prior_cover, stale)  # fmt: skip
 
 
 @dataclass(frozen=True)

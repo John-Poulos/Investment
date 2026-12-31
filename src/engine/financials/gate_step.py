@@ -29,11 +29,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from engine.financials import debt, distress, gate, models, queue
+from engine.financials import debt, distress, gate, models, queue, signal_rows
 from engine.financials.profile import full_scope
 from engine.financials.shares import latest_periodic
 from engine.sec.client import iso
-from engine.signals import Source, write_signal
+from engine.signals import Source
 
 MODULE = "M04"
 STATE_KEY = "m04_gate:{cik}"
@@ -61,6 +61,7 @@ class CompanyGate:
     queued: dict[str, str] = field(default_factory=dict)  # kind → status
     held: list[str] = field(default_factory=list)  # kinds a tracked name would open (D-M04-80)
     withdrawn: int = 0
+    dropped: list[str] = field(default_factory=list)  # later-dated signal rows removed
     error: str = ""
 
 
@@ -86,7 +87,8 @@ def write_signals(engine: sqlite3.Connection, cg: CompanyGate, today: str) -> in
     """The eight Part 4a signals. Caller owns the transaction."""
     g, s = cg.gate, cg.score
     n = 0
-    common = dict(engine=engine, cik=cg.cik, ticker=cg.ticker, module_id=MODULE)
+    common = dict(engine=engine, cik=cg.cik, ticker=cg.ticker, module_id=MODULE, today=today,
+                  dropped=cg.dropped)  # fmt: skip
     as_of = g.signal_as_of or today
     srcs = _fallback_source(engine, cg.cik, g)
 
@@ -100,11 +102,12 @@ def write_signals(engine: sqlite3.Connection, cg: CompanyGate, today: str) -> in
         missing=None,
         info=(),
         at=as_of,
+        settled=None,
     ) -> int:
         if missing is None and not sources:
             missing = "no inputs stored"
         if missing is not None:
-            return write_signal(
+            return signal_rows.write(
                 **common,
                 signal=signal,
                 as_of=at,
@@ -113,7 +116,7 @@ def write_signals(engine: sqlite3.Connection, cg: CompanyGate, today: str) -> in
                 sources=sources,
                 info=info,
             )
-        return write_signal(
+        return signal_rows.write(
             **common,
             signal=signal,
             as_of=at,
@@ -122,9 +125,11 @@ def write_signals(engine: sqlite3.Connection, cg: CompanyGate, today: str) -> in
             method=method,
             sources=sources,
             info=info,
+            settled=settled,
         )
 
-    n += put("survival_gate", text=g.state, method=g.method())
+    # an incomplete gate is a missing input: it never removes a later-dated reading
+    n += put("survival_gate", text=g.state, method=g.method(), settled=g.state != "incomplete")
     na = f"not applicable ({g.tag or g.scope})" if g.scope == "not_applicable" else None
     # runway_q
     rmethod = (
@@ -604,6 +609,7 @@ def local_lines(gp: GatePass) -> list[str]:
         + f"; {queued} item(s) queued; {gp.flushed} overflow item(s) flushed"
     ]
     lines += [f"  {c.ticker}: error — {c.error}" for c in gp.companies.values() if c.error]
+    lines += signal_rows.lines([d for c in gp.companies.values() for d in c.dropped])
     if gp.alerts:
         lines.append("  M04 survival-gate alerts new this run (m04_gate_fail):")
         lines += [f"    {a}" for a in gp.alerts]

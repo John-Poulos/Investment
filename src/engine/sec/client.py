@@ -7,6 +7,8 @@
 - A throttle (429, or SEC's block page under any status) opens a breaker that
   fails every SEC call fast for ≥ 10 minutes. A bare 403 is a failure, not a
   throttle (Archives return 403 for files not published yet); 3 in a row trip it.
+  A caller that expects "not published yet" (the daily index) passes `missing_403`:
+  that 403 neither adds to nor resets the streak (D-SEC-33).
 - Raw responses are cached by URL + params with a caller-supplied TTL.
   Failures are never cached; 404s are cached briefly and labeled not_found.
 """
@@ -261,8 +263,11 @@ class SecClient:
         *,
         ttl_s: float,
         fresh: bool = False,
+        missing_403: bool = False,
     ) -> Result[bytes]:
-        """`fresh=True` skips the cached copy (still caches the new response)."""
+        """`fresh=True` skips the cached copy (still caches the new response).
+        `missing_403=True`: a bare 403 is an expected answer here (file not published yet),
+        so it stays out of the bare-403 streak; a throttle page or 429 still trips."""
         key = cache_key(url, params)
         now = self._now()
 
@@ -274,7 +279,7 @@ class SecClient:
                     return NotFound(key, hit.status, from_cache=True)
                 return Ok(hit.body, source_ref=key, fetched_at=hit.fetched_at, from_cache=True)
 
-        result, resp = self._fetch(url, params, key)
+        result, resp = self._fetch(url, params, key, missing_403)
         if isinstance(result, Ok | NotFound) and resp is not None and self._cache is not None:
             outcome = "ok" if isinstance(result, Ok) else "not_found"
             life = ttl_s if outcome == "ok" else min(ttl_s, NOT_FOUND_TTL_S)
@@ -321,8 +326,9 @@ class SecClient:
         *,
         ttl_s: float,
         fresh: bool = False,
+        missing_403: bool = False,
     ) -> Result[str]:
-        result = self.get_bytes(url, params, ttl_s=ttl_s, fresh=fresh)
+        result = self.get_bytes(url, params, ttl_s=ttl_s, fresh=fresh, missing_403=missing_403)
         if not isinstance(result, Ok):
             return result
         return Ok(
@@ -333,7 +339,7 @@ class SecClient:
         )
 
     def _fetch(
-        self, url: str, params: Mapping[str, Any] | None, key: str
+        self, url: str, params: Mapping[str, Any] | None, key: str, missing_403: bool = False
     ) -> tuple[Result[bytes], Response | None]:
         last: Failed | None = None
         for attempt in range(MAX_ATTEMPTS):
@@ -363,6 +369,11 @@ class SecClient:
                           f"body: {body_snippet(resp.body)}")  # fmt: skip
                 self._log.write(key, "throttled", detail, resp.status, False, self._now())
                 return Failed(detail, url=url, status=resp.status, throttled=True), None
+
+            if resp.status == 403 and missing_403:
+                detail = f"HTTP 403 (not published yet); body: {body_snippet(resp.body)}"
+                self._log.write(key, "failed", detail, 403, False, self._now())
+                return Failed(detail, url=url, status=403), None
 
             if resp.status == 403:
                 with self._bare_403_lock:
