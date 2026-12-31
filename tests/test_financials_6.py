@@ -544,6 +544,94 @@ def test_lockheed_catch_up_shown_against_own_history(dbs):
     assert cu.flag == "same sign 3 years"
 
 
+@pytest.mark.parametrize(
+    ("sent", "year"),
+    [
+        (  # META-like: the balance-sheet date is not the year the amount is for
+            "Based on the servers placed in service as of December 31, 2024, this change in "
+            "accounting estimate increased net income by $2.6 billion.",
+            None,
+        ),
+        (
+            "For assets in service as of December 31, 2024, the change in useful lives increased "
+            "net income by $2.6 billion for the year ended December 31, 2025.",
+            "2025",
+        ),
+        ("The change in estimate increased net income by $2.6 billion as of fiscal 2024.", None),
+        ("The change in useful lives increased net income by $2.6 billion in 2024.", "2024"),
+    ],
+)
+def test_estimate_amounts_are_not_booked_to_an_as_of_year(sent, year):
+    """AUD-40: None = the report's own fiscal year (`scan`)."""
+    assert estimates.pick(estimates.candidates(sent, M)).year == year
+
+
+@pytest.mark.parametrize(
+    ("sent", "sign", "basis"),
+    [
+        ("The change in estimate increased net loss by $50 million.", -1, "after_tax"),
+        ("The change in estimate reduced our net loss by $50 million.", 1, "after_tax"),
+        ("The change resulted in a $50 million increase in net loss.", -1, "after_tax"),
+        ("The change resulted in a $50 million reduction in our net loss.", 1, "after_tax"),
+        ("The change in estimate increased operating loss by $50 million.", -1, "pre_tax"),
+        ("The change in estimate decreased loss before income taxes by $50 million.", 1, "pre_tax"),
+        ("The change had a favorable effect on net loss of $50 million.", 1, "after_tax"),
+        ("The change had an unfavorable effect on net loss of $50 million.", -1, "after_tax"),
+        ("The change reduced depreciation expense and net loss by $50 million.", 1, "after_tax"),
+        ("The change in estimate increased net income by $50 million.", 1, "after_tax"),
+        ("The change in estimate decreased net income (loss) by $50 million.", -1, "after_tax"),
+        ("The change in estimate reduced depreciation expense by $50 million.", 1, "expense"),
+    ],
+)  # fmt: skip
+def test_estimate_direction_against_a_loss_is_the_income_effect(sent, sign, basis):
+    c = estimates.pick(estimates.candidates(sent, M))
+    assert (c.amount, c.basis) == (sign * 50 * M, basis)
+
+
+# --- Cash conversion over complete years only (AUD-12, D-M04-113) --------------------------
+
+
+def cash_years(**drop):
+    out = []
+    for y in range(2021, 2026):
+        v = {"Revenues": 10_000, "NetIncomeLoss": 1000, "Assets": 9000,
+             "NetCashProvidedByUsedInOperatingActivities": 1500}  # fmt: skip
+        for tag in drop.get(f"y{y}", ()):
+            v.pop(tag)
+        out.append((f"{y}-12-31", v))
+    return out
+
+
+@pytest.mark.parametrize(
+    ("drop", "why"),
+    [
+        ({"y2025": ["NetIncomeLoss"]}, "FY2025 net income"),  # AVGO
+        ({"y2024": ["NetCashProvidedByUsedInOperatingActivities"]}, "FY2024 operating cash flow"),
+        ({"y2025": ["Revenues", "NetIncomeLoss"]}, "FY2025 net income"),
+    ],
+)
+def test_cash_conversion_never_reaches_back_to_an_older_year(dbs, drop, why):
+    engine, _ = dbs
+    synth(engine, ZZZ, cash_years(**drop))
+    cc = quality.cash_conversion(quality.Facts(engine, ZZZ), "mature")
+    assert cc.state == "missing" and cc.ratio3 is None and cc.accruals is None
+    assert why in cc.why
+
+
+def test_cash_conversion_needs_three_consecutive_years(dbs):
+    engine, _ = dbs
+    synth(engine, ZZZ, [y for y in cash_years() if not y[0].startswith("2023")])
+    cc = quality.cash_conversion(quality.Facts(engine, ZZZ), "mature")
+    assert cc.state == "missing" and "no fiscal year stored before FY2024" in cc.why
+
+
+def test_accruals_of_an_older_year_are_not_shown_as_the_latest(dbs):
+    engine, _ = dbs
+    synth(engine, ZZZ, cash_years(y2025=["Assets"]))
+    cc = quality.cash_conversion(quality.Facts(engine, ZZZ), "mature")
+    assert cc.state == "ok" and cc.ratio3 == pytest.approx(1.5) and cc.accruals is None
+
+
 # --- Recurring "one-time" charges (D-M04-19) -----------------------------------------------
 
 
@@ -596,6 +684,27 @@ def special_case(dbs, op, tags, text=None):
         filing(engine, ZZZ, acc, "10-K", "2025-02-15", "2024-12-31")
         doc(corpus, ZZZ, acc, f"FORM 10-K (in millions)\n\n{text}\n")
     return special.compute(engine, corpus, ZZZ)
+
+
+def test_special_items_a_reversal_is_no_charge(dbs):
+    """AUD-42: INTC FY2023, restructuring −424M (a reversal of earlier charges)."""
+    engine, _ = dbs
+    r = {"RestructuringCharges": 300}
+    sp = special_case(dbs, 1000, [r, {"RestructuringCharges": -424}, r, {}])
+    fy23 = sp.years[1]
+    assert not fy23.has and fy23.charge == 0 and sp.count == 2 and sp.tagged_years == 2
+    assert sp.ratio == pytest.approx(600 / 4000) and sp.state == "none"
+    assert "reversal, not a charge: restructuring charges −424M" in fy23.source
+    both = special.YearItems("2023-12-31", "FY2023", tags=[("restructuring charges", -424 * M, "a"),
+                                                           ("asset impairment", 100 * M, "a")])  # fmt: skip
+    assert both.has and both.charge == 100 * M
+    engine.execute("BEGIN")
+    special.store(engine, ZZZ, sp, "t")
+    engine.execute("COMMIT")
+    kept = engine.execute(
+        "SELECT amount FROM special_item WHERE fiscal_label = 'FY2023'"
+    ).fetchone()
+    assert kept[0] == -424 * M  # the sign stays in the stored row
 
 
 def test_special_items_stated_amount_counts_and_another_year_does_not(dbs):

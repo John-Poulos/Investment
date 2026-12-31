@@ -104,7 +104,7 @@ OBJECTS = (
     (
         "pre_tax",
         re.compile(
-            r"operating (?:income|profit|earnings)|income from operations|"
+            r"operating (?:income|profit|earnings|loss)|(?:income|loss) from operations|"
             r"pre-?tax|before (?:income )?taxes|segment profit|\bprofit\b|"
             r"\bearnings\b|\bmargins?\b",
             re.I,
@@ -123,6 +123,20 @@ DOWN = re.compile(
 TRAIL = re.compile(
     r"\s*(?:of\s+)?(?P<dir>increase|decrease|reduction|benefit|improvement|decline)s?\s+"
     r"(?:in|to|of|on)\s+(?:our\s+|the\s+)?",
+    re.I,
+)
+# An amount that raises a loss lowers income (D-M04-114). Only words of size turn around
+# ("increased net loss"); words of effect ("a favorable effect on net loss") already say it.
+LOSS = re.compile(
+    r"\b(?:net|operating|pre-?tax) loss(?:es)?\b(?:\s+attributable to)?|"
+    r"\bloss(?:es)? (?:from operations|before (?:income )?taxes)",
+    re.I,
+)
+SIZE_WORD = re.compile(r"increas|higher|rais|add|decreas|reduc|lower|declin", re.I)
+# "servers in service as of December 31, 2024": a balance-sheet date, not the amount's year
+AS_OF = re.compile(
+    r"\bas (?:of|at) (?:the (?:end|beginning) of )?(?:fiscal (?:year )?)?(?:[A-Z][a-z]+\.? )?"
+    r"(?:\d{1,2}, )?(?:19|20)\d{2}\b",
     re.I,
 )
 TRAIL_UP = ("increase", "benefit", "improvement")
@@ -189,8 +203,19 @@ def _direction(window: str) -> int:
     return 1 if (max(ups) if ups else -1) > (max(downs) if downs else -1) else -1
 
 
+def _loss_sign(window: str, start: int, end: int) -> int:
+    """−1 when the object at [start, end) of `window` is a loss and the word that decides the
+    direction is one of size; else 1."""
+    if not any(m.start() < end and start < m.end() for m in LOSS.finditer(window)):
+        return 1
+    words = [m for rx in (UP, DOWN) for m in rx.finditer(window)]
+    last = max(words, key=lambda m: m.end(), default=None)
+    return -1 if last is not None and SIZE_WORD.match(last.group(0)) else 1
+
+
 def candidates(sentence: str, scale: float) -> list[Candidate]:
     """Amounts with a basis, in sentence order (per-share figures and bare numbers skipped)."""
+    dated = AS_OF.sub(lambda m: " " * len(m.group(0)), sentence)  # years, without "as of" dates
     out: list[Candidate] = []
     ends: list[int] = []
     prev_end = 0
@@ -216,6 +241,8 @@ def candidates(sentence: str, scale: float) -> list[Candidate]:
                     if (m.end(), -m.start()) > best:
                         best, basis = (m.end(), -m.start()), name
             d = _direction(window)
+            if basis is not None:
+                d *= _loss_sign(window, -best[1], best[0])
             used_to = n.end
         if basis is None:
             basis, d = last_basis, d or last_dir
@@ -223,16 +250,16 @@ def candidates(sentence: str, scale: float) -> list[Candidate]:
             prev_end = n.end
             continue
         sign = d * (-1 if basis == "expense" else 1)
-        years = YEAR.findall(window)
-        after = YEAR.findall(sentence[n.end : n.end + YEAR_AFTER])
-        before = YEAR.findall(sentence[: n.start])
+        years = YEAR.findall(dated[prev_end : n.start])
+        after = YEAR.findall(dated[n.end : n.end + YEAR_AFTER])
+        before = YEAR.findall(dated[: n.start])
         year = years[-1] if years else after[0] if after else before[-1] if before else None
         out.append(Candidate(sign * n.value, basis, n.raw, year, n.start))
         ends.append(n.end)
         last_basis, last_dir, prev_end = basis, d, used_to
     # "… by $2.2 billion, $1.4 billion and $1.6 billion in 2016, 2015 and 2014, respectively"
     if len(out) >= 2 and RESPECTIVELY.search(sentence):
-        listed = YEAR.findall(sentence[ends[-1] :])
+        listed = YEAR.findall(dated[ends[-1] :])
         if len(listed) == len(out):
             for c, y in zip(out, listed, strict=True):
                 c.year, c.listed = y, True
@@ -249,7 +276,10 @@ def _trailing(sentence: str, at: int) -> tuple[str | None, int, int]:
     for name, rx in OBJECTS:
         om = rx.match(rest)
         if om is not None:
-            d = 1 if m.group("dir").lower() in TRAIL_UP else -1
+            word = m.group("dir").lower()
+            d = 1 if word in TRAIL_UP else -1
+            if SIZE_WORD.match(word) and LOSS.match(rest):
+                d = -d
             return name, d, m.end() + om.end()
     return None, 0, at
 
@@ -274,7 +304,7 @@ def table_candidate(row: str, scale: float, label: str | None) -> Candidate | No
     if basis is None:
         return None
     value = -first.value if "(" in first.raw else first.value
-    if basis == "expense":
+    if basis == "expense" or LOSS.search(head):
         value = -value
     year = label[2:] if label and label.startswith("FY") else None
     return Candidate(value, basis, first.raw, year)
