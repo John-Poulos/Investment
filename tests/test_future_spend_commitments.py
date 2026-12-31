@@ -754,3 +754,143 @@ def test_real_mu_10k_deposits_are_xbrl_only():
     # ContractWithCustomerLiability carries the deposits; D9 note in M05_FUTURE_SPEND.md)
     ts = cm.scan_text(read("mu_10k_fy2026_real.txt"), "2026-09-03")
     assert "customer_deposit" not in {f.category for f in ts.findings}
+
+
+# --- audit fixes AUD-17, AUD-51 (D-M05-28): quoted sentences from the owner's log ----------------
+# (logs/m05_commitments_20261025-223222.txt; the log cuts quotes at 240 characters)
+
+GOOG_TOTAL = (
+    "As of June 30, 2026, we had material purchase commitments and other contractual obligations "
+    "totaling $811.0 billion, of which $200.7 billion was short-term."
+)
+GOOG_10K = (
+    "As of December 31, 2025, the total for these commitments was $149.1 billion, of which $113.0 "
+    "billion was short-term, mostly related to technical infrastructure and inventory orders."
+)
+GOOG_LEASE = (
+    "Additionally, in June 2026, we entered into a short-term lease agreement with a "
+    "non-cancelable commitment of approximately $5.8 billion, which will commence in the third "
+    "quarter of 2026."
+)
+GOOG_FUNDING = (
+    "As of December 31, 2025 and June 30, 2026, future funding commitments were $1.1 billion and "
+    "$21.9 billion, respectively."
+)
+AMZN_OPENAI = (
+    "In Q1 2026, AWS and OpenAI Group PBC (“OpenAI”) announced an expansion of the existing $38.0 "
+    "billion multi-year commitment and commercial arrangement with OpenAI by $100.0 billion over "
+    "8.0 years, which includes contractual obligations."
+)
+AMZN_ANTHROPIC = (
+    "In Q2 2026, AWS and Anthropic announced an expansion of the strategic collaboration and "
+    "existing multi-year commitment by more than $100.0 billion over 10.0 years, which includes "
+    "contractual obligations."
+)
+TSLA_CREDIT = (
+    "For example, in September 2026, we entered into three credit agreements providing aggregate "
+    "commitments of $30 billion, which afford us additional flexibility to support our planned "
+    "investments, as described above."
+)
+TSLA_REVOLVER = (
+    "In September 2026, we entered into two senior unsecured revolving credit facilities with "
+    'aggregate commitments of $10.00 billion (the "Revolving Facilities"), consisting of a 5-year '
+    "revolving credit facility with a commitment of $8.00 billion maturing in September 2031."
+)
+MSFT_10Q = (
+    "We have made total funding commitments of $13 billion, of which $11.8 billion has been funded "
+    "as of March 31, 2026."
+)
+MSFT_10K = (
+    "We have made total funding commitments of $13.0 billion related to our investment, of which "
+    "$11.9 billion has been funded as of June 30, 2026."
+)
+INTC_FAB = (
+    "Other purchase commitments also include our unrecognized commitment to fund our respective "
+    "share of the total construction costs of $29.0 billion of Arizona Fab."
+)
+INFQ_LEASE = (
+    "As of June 30, 2026, our remaining contractual obligations for our operating lease "
+    "obligations were approximately $25.3 million."
+)
+
+
+@pytest.mark.parametrize(
+    ("quote", "period", "taken", "reasons"),
+    [
+        (GOOG_TOTAL, "2026-06-30", [("purchase_total", 811.0)], [cm.REASON_PART]),
+        (GOOG_10K, "2025-12-31", [("purchase_total", 149.1)], [cm.REASON_PART]),
+        (GOOG_LEASE, "2026-06-30", [], [cm.REASON_LEASE]),
+        (GOOG_FUNDING, "2026-06-30", [], [cm.REASON_FUNDING] * 2),
+        (AMZN_OPENAI, "2026-06-30", [], [cm.REASON_CUSTOMER] * 2),
+        (AMZN_ANTHROPIC, "2026-06-30", [], [cm.REASON_CUSTOMER]),
+        (TSLA_CREDIT, "2026-09-30", [], [cm.REASON_CREDIT]),
+        (TSLA_REVOLVER, "2026-09-30", [], [cm.REASON_CREDIT] * 2),
+        (MSFT_10Q, "2026-03-31", [], [cm.REASON_FUNDING, cm.REASON_PART]),
+        (MSFT_10K, "2026-06-30", [], [cm.REASON_FUNDING, cm.REASON_PART]),
+        (INTC_FAB, "2023-12-30", [], [cm.REASON_FUNDING]),
+        (INFQ_LEASE, "2026-06-30", [], [cm.REASON_LEASE]),
+    ],
+)
+def test_aud17_only_the_filers_own_stated_total_is_taken(quote, period, taken, reasons):
+    ts = cm.scan_text(quote, period)
+    assert [(f.category, round(f.amount / B, 2)) for f in ts.findings] == taken
+    assert [a.reason for a in ts.set_aside] == reasons
+
+
+def test_aud17_a_mixed_sentence_is_read_per_amount():
+    q = (
+        "As of June 30, 2026, we had credit commitments of $2 billion and purchase commitments of "
+        "$5 billion for components."
+    )
+    ts = cm.scan_text(q, "2026-06-30")
+    assert [(f.category, f.amount / B) for f in ts.findings] == [("supply_capacity", 5.0)]
+    assert [a.reason for a in ts.set_aside] == [cm.REASON_CREDIT]
+    # "$X of which" after the amount; "other purchase obligations" stays its own category
+    q = (
+        "As of June 30, 2026, other purchase obligations were $9 billion, $4 billion of which was "
+        "short-term."
+    )
+    ts = cm.scan_text(q, "2026-06-30")
+    assert [(f.category, f.amount / B) for f in ts.findings] == [("other", 9.0)]
+
+
+def test_aud17_goog_cover_uses_the_stated_total(dbs):
+    engine, corpus = dbs
+    meta(engine, corpus)  # TTM capex 96.0 at 2026-06-30
+    filing(engine, META, "goog-like", "10-Q", "2026-08-05", "2026-06-30")
+    d = IndexDoc(1, None, "main.htm", "https://x/g/main.htm", "10-Q", None, False)
+    store_document(corpus, META, "goog-like", d, "\n\n".join(
+        (GOOG_FUNDING, GOOG_LEASE, GOOG_TOTAL)).encode(), NOW)  # fmt: skip
+    run(engine, corpus, {"META": META}, chf(("META", None, "hyperscaler")))
+    pts = cm.series_points(cm._rows(engine, META), "text:purchase_total")
+    assert pts["2026-06-30"].amount == 811 * B
+
+
+def test_aud51_amount_in_parentheses_takes_its_own_date():
+    q = (
+        "Commitments for capital expenditures totaled $12.8 billion as of December 27, 2025 "
+        "($20.0 billion as of December 28, 2024), a majority of which will be due within the next "
+        "12 months."
+    )
+    ts = cm.scan_text(q, "2025-12-27")
+    assert [(f.category, f.amount / B) for f in ts.findings] == [("ppe", 12.8)]
+    assert ts.set_aside[0].reason.startswith("comparative as of 2024-12-28")
+    q = (
+        "Other purchase obligations and commitments totaled approximately $6.7 billion as of "
+        "December 27, 2025 (approximately $7.0 billion as of December 28, 2024)."
+    )
+    ts = cm.scan_text(q, "2025-12-27")
+    assert [(f.category, f.amount / B) for f in ts.findings] == [("other", 6.7)]
+    # a parenthesis closed before the amount gives it no date
+    q = "Purchase obligations (as of June 27, 2026) were $5 billion for components."
+    assert [f.amount / B for f in cm.scan_text(q, "2026-06-27").findings] == [5.0]
+
+
+def test_a_deposit_scope_does_not_reach_the_next_amount():
+    q = (
+        "Other long-term liabilities as of June 27, 2026 include $1.2 billion related to customer "
+        "deposits received to secure product supply in future periods and $6.8 billion related to "
+        "the fair value of the Escrowed Shares derivative liability."
+    )
+    ts = cm.scan_text(q, "2026-06-27")
+    assert [(f.category, f.amount / B) for f in ts.findings] == [("customer_deposit", 1.2)]

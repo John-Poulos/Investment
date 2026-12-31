@@ -424,6 +424,26 @@ def test_bookings_cover_flat_falling_and_short_history(dbs):
     assert rp.cover_state == "short_history" and rp.cover_change is None
 
 
+def test_aud25_a_stopped_rpo_tag_is_missing_not_current(dbs):
+    engine, _ = dbs
+    msft_rpo(engine)
+    # revenue goes on for two more years; RPO is no longer tagged
+    fact(engine, MSFT, "Revenues", "2026-07-01", "2027-06-30", 380 * B, filed="2027-07-29")
+    rebuild_series(engine, MSFT)
+    rp = mf_views.rpo(engine, MSFT)
+    assert rp.stale == "RPO last tagged 2026-06-30, before the newest period (2027-06-30)"
+    assert rp.reported and rp.cover_state is None and rp.latest_vs_own is None
+    r = step.name_result(engine, "MSFT", MSFT, date(2027, 8, 1), chf=NONE, mf=NO_MODELS)
+    o = r.row("bookings_cover")
+    assert o.missing == rp.stale and o.value is None and o.text is None
+    assert "RPO $684.00B at 2026-06-30 (not current)" in o.method
+    # the Moat tab's switching-cost line reads the same RPO
+    from engine.moat.views import switching_evidence
+
+    lines, _ = switching_evidence(engine, MSFT, date(2027, 8, 1))
+    assert "not current: RPO last tagged 2026-06-30" in lines[0]
+
+
 # --- growth_capex_roic (rule 3) and the ROIC series (D-M04-107) -----------------------------------
 
 
