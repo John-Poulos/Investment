@@ -86,9 +86,9 @@ Freshness is event-driven (SEC data changes only when a company files); backstop
 
 ## Nightly refresh as built (D-SEC-15)
 - `scripts/run_refresh.py` → `engine.refresh.run_refresh`; watchlist in `config/watchlist.toml` (owner list 2026-10-07; unresolved tickers reported every run and kept).
-- Reads `daily-index/{year}/QTR{q}/master.{YYYYMMDD}.idx` for every business day after the last finished one, plus the previous day again; days are `processed`, `no_index` (missing and older than 3 days = holiday) or `pending` (retried next run). A missed night is caught up by the next run.
+- Reads `daily-index/{year}/QTR{q}/master.{YYYYMMDD}.idx` for every business day after the last finished one, plus the previous day again; days are `processed`, `no_index` (missing on a US federal holiday, or still missing after 30 days) or `pending` (asked again on every run; D-SEC-33). Matched filings wait in `refresh_state` `refresh_todo:<cik>` until their company is done (D-SEC-34). A missed night is caught up by the next run.
 - For each watchlist company that filed, and each company seen the first time (backfill: Form 4s for `form4_years` = 4 years since D-M07-1 (3 before), latest 10-K and 10-Q, last 4 earnings 8-Ks): filing index (fresh fetch), events, Form 4s, facts (forced when a 10-K/10-Q/20-F/40-F filed), documents of new 10-K/10-Q/8-K/20-F/6-K filings.
-- Run report in `logs/refresh_<timestamp>.txt` and `refresh_run`; a throttle stops the run with days left pending. One run at a time (`data/refresh.lock`).
+- Run report in `logs/refresh_<timestamp>.txt` and `refresh_run`; a throttle stops the run; days already read stay read and their filings stay queued. One run at a time (`data/refresh.lock`).
 - Scheduling (`scripts/register_tasks.ps1`, owner runs it): task 1 daily 02:00 local, wakes from sleep, runs only while logged on (locked is fine). Task 2 at logon: if the 02:00 run was missed, a Windows prompt asks before catching up (owner choice 2026-10-07); "No" is remembered for that night.
 
 ## Windows notes

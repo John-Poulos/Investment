@@ -34,4 +34,5 @@ latest_quarterly = true
 # Forms whose documents are stored when a watchlist company files them.
 document_forms = ["10-K", "10-K/A", "10-Q", "10-Q/A", "8-K", "8-K/A", "20-F", "6-K"]
 recheck_days = 1       # re-read the previous day's index (late Form 4s land a day later)
-holiday_after_days = 3 # a missing daily index older than this is a market holiday, not a delay
+missing_days = 30      # a missing daily index is asked again for this many days, then written off
+                       # (US federal holidays are computed and written off at once; D-SEC-33)
