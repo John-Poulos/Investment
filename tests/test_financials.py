@@ -486,7 +486,7 @@ def test_a_report_ingested_after_its_due_date_replaces_the_overdue_row(dbs):
     lines = step.run_local_part(engine, None, {"NVTA": NVTA}, run)
     row = m01_rules.read_m04(engine, NVTA).filing
     assert (row.text, row.as_of) == ("current", "2024-03-14")
-    assert any("filing_status overdue dated 2024-03-15 removed" in x for x in lines)
+    assert any("withdrawn (now current): overdue 2024-03-15" in x for x in lines)
     # an extended due date can fall after the next quarter's end: `stale` is then dated earlier
     write_signal(engine, cik=NVTA, module_id="M04", signal="filing_status", as_of="2024-04-15",
                  value_text="overdue", method="m", sources=[Source("a", "2024-03-14")])  # fmt: skip

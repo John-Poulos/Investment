@@ -46,7 +46,15 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 
-from engine.financials.text import clean, doc_scale, docs_for, numbers, passages_for, sentence_at
+from engine.financials.text import (
+    clean,
+    doc_scale,
+    docs_for,
+    modal_re,
+    numbers,
+    passages_for,
+    sentence_at,
+)
 from engine.future_spend import channels as channels_mod
 from engine.llm.verify import quote_found
 from engine.sec.asof import facts_as_of
@@ -116,7 +124,7 @@ _CANCEL = re.compile(
     r"\b(non-?|not\s+|un)?(cancell?able|cancell?ed|reschedul(?:ed|able)|adjustable)\b", re.I
 )
 # "May 28, 2026" is a date, not a modal (real MU 10-Q, D-M05-27)
-_MODAL = re.compile(r"\b(?:could|may(?!\s+\d)|might|would)\b", re.I)
+_MODAL = modal_re("could", "might", "would")
 _FORWARD = re.compile(
     r"\b(?:expect|anticipate|plan|intend|estimate|project|forecast)(?:s|ed|ing)?\b", re.I
 )

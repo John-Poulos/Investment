@@ -106,7 +106,7 @@ Shown with the signals (no D13 rows, D32): 10-year ROIC, gross margin and operat
 
 MSFT FY2026 ROIC 35.9% and the MU and BA years match the brief. Notes:
 1. **INTC reads short_history, not the brief's weak.** ROIC FY2021–24 is "missing: cash at <date>" (`CashAndCashEquivalentsAtCarryingValue` not stored at those year ends), so only 6 of 10 years are computable. This is an M04 data gap. The conservative result stands (UNRATED proposal; gate blocked until the owner's verdict). Open item 4 (reach back past missing years) would not help.
-2. **Book ROIC on tiny invested capital reads extreme:** BA FY2016–18 at 228–492% (near-zero equity), MSFT FY2019–21 above 100% (large cash), AAPL 113% (buybacks). The class reads the count of years above the hurdle, not the level, so classes stand. D9 failure mode, shown as stated.
+2. **Book ROIC on tiny invested capital reads extreme:** BA FY2016–18 at 228–492% (near-zero equity), MSFT FY2019–21 above 100% (corrected 2026-12-31: short-term investments under tags ROIC did not read, AUD-11, D-M04-111; re-check on the next run), AAPL 113% (buybacks). The class reads the count of years above the hurdle, not the level, so classes stand. D9 failure mode, shown as stated.
 
 ## Open for owner (Part 1)
 1. **M01 rule 1 reader** (D-M06-15): `m01_rules.rule1` does not yet require `moat_gate` = met; M11 Part 1's first-entry gate reads `gate.latest_gate`. Wiring it into rule 1 now would also mark every name "not qualified" for M09's mean reversion until verdicts exist. **Answered 2026-10-26 (owner): keep as built**; M11's first-entry gate enforces D-M01-9 (W8).

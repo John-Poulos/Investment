@@ -353,23 +353,6 @@ def _supersede_hit_rate(engine, rec: record.Record, ticker, today: str, dropped:
                               ticker=ticker)  # fmt: skip
 
 
-def _supersede_status(
-    engine: sqlite3.Connection, rec: status.StatusRow, ticker: str | None, today: str,
-    dropped: list[str],
-) -> None:  # fmt: skip
-    """`filing_status` is written by status.py. Once the late report is stored, the company
-    reads `current` (its filing day) or `stale` (the next period's end), either of which can be
-    earlier than the due date the `overdue` row carries: that row goes."""
-    as_of = {"current": rec.filed, "stale": rec.period_end}.get(rec.status)
-    row = engine.execute(
-        "SELECT 1 FROM signal WHERE cik = ? AND module_id = ? AND signal = 'filing_status' AND "
-        "as_of = ? AND value_text = ?", (rec.cik, MODULE, as_of, rec.status),
-    ).fetchone()  # fmt: skip
-    if row is not None:  # a "missing" row (no filed report to cite) removes nothing
-        signal_rows.supersede(engine, rec.cik, "filing_status", as_of, today, dropped,
-                              ticker=ticker)  # fmt: skip
-
-
 def run_local_part(
     engine: sqlite3.Connection,
     corpus: sqlite3.Connection | None,
@@ -404,8 +387,6 @@ def run_local_part(
             try:
                 day = now.date().isoformat()
                 gone: list[str] = []
-                if rec is not None:
-                    _supersede_status(engine, rec, ticker, day, gone)
                 share_signals(engine, cik, ticker, day, gone)
                 engine.execute("COMMIT")
                 dropped += gone
