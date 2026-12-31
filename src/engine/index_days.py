@@ -41,6 +41,16 @@ def read_through(engine: sqlite3.Connection, today: date) -> date | None:
     return through
 
 
+def up_to_date(known: date, today: date) -> bool:
+    """Whether no business day (federal holidays aside) lies between `known` and `today`."""
+    day = known + timedelta(days=1)
+    while day < today:
+        if day.weekday() < 5 and not federal_holiday(day):
+            return False
+        day += timedelta(days=1)
+    return True
+
+
 def known_through(engine: sqlite3.Connection, cik: str, today: date) -> date | None:
     known = read_through(engine, today)
     if known is None:

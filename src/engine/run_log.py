@@ -43,6 +43,7 @@ class RunLog:
     def __init__(self, engine: sqlite3.Connection, report: RunReport, path: Path) -> None:
         self.engine, self.report, self.path = engine, report, path
         self.parts: list[str] = []
+        self.unwritten = ""  # why the log file is behind, if the last write failed
         self._write()
 
     def __iadd__(self, text: str) -> RunLog:
@@ -83,5 +84,11 @@ class RunLog:
         return "\n".join(out) + "\n"
 
     def _write(self) -> None:
-        self.path.parent.mkdir(exist_ok=True)
-        self.path.write_text(self.text(), encoding="utf-8")
+        """A log file that is locked or cannot be written must not stop the steps or the
+        backup: the row in `refresh_run` is stored anyway and the next step writes again."""
+        try:
+            self.path.parent.mkdir(exist_ok=True)
+            self.path.write_text(self.text(), encoding="utf-8")
+            self.unwritten = ""
+        except OSError as e:
+            self.unwritten = f"{type(e).__name__}: {e}"

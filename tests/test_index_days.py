@@ -168,3 +168,26 @@ def test_end_box_says_how_far_sec_data_was_read(dbs):
         1, "scheduled", "x", read_through="2026-12-29", days={"2026-12-29": "processed"}
     )
     assert script.waiting_summary(engine, rep) is None
+
+
+def test_a_late_filing_on_an_unread_day_ends_the_overdue_reading(make_client, dbs, clock):
+    """Every day through the due date is read, a later one is not: the report may have been
+    filed late on that day, so the filing list is asked again on each run."""
+    engine, _ = dbs
+    _past_due(engine, "2026-12-04")
+    days(engine, "2026-12-03", "2026-12-04")
+    idx = {"2026-12-04": index("2026-12-04"), "2026-12-07": DENIED, "2026-12-08": DENIED}
+    report, _ = quiet_run(make_client, dbs, clock, idx, morning("2026-12-09"))
+    assert report.rechecked == ["XSEM"]
+    report, _ = quiet_run(make_client, dbs, clock, idx, morning("2026-12-09"))
+    assert report.rechecked == []  # known through yesterday: not asked twice a day
+
+
+def test_overdue_names_the_last_day_read_when_later_days_are_unread(dbs):
+    engine, _ = dbs
+    nvda(engine)
+    days(engine, "2026-12-01", "2026-12-04")
+    rec = status.refresh_status(engine, None, NVDA, "NVDA", at("2026-12-07"))  # a Monday
+    assert rec.status == "overdue" and "read only through" not in rec.note
+    rec = status.refresh_status(engine, None, NVDA, "NVDA", at("2026-12-10"))
+    assert rec.status == "overdue" and "SEC data read only through 2026-12-04" in rec.note

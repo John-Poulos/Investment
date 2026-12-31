@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from engine.calendars import market_date
-from engine.index_days import known_through
+from engine.index_days import known_through, up_to_date
 from engine.sec.client import iso
 from engine.sec.identity import normalize_cik, stored_category
 from engine.sec.xbrl_facts import get_series
@@ -339,6 +339,9 @@ def evaluate(
             else:
                 notes.insert(0, f"not filed; {-left} days past due" if left < 0
                              else f"period ended, not filed; due in {left} days")  # fmt: skip
+                if left < 0 and known is not None and not up_to_date(_d(known), _d(as_of)):
+                    notes.insert(1, f"SEC data read only through {known}, a late filing after "
+                                    "that day is not known yet")  # fmt: skip
         return StatusRow(
             norm, period_end, form, cat, how, days, due.isoformat(),
             nt["accession"] if nt else None, filed["filed"] if filed else None,

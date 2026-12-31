@@ -704,7 +704,8 @@ def _run(args, engine, folder):
     log += backup_step(engine, folder, Path(args.config))
     log.finish(datetime.now(UTC))
     print(log.text())
-    print(f"Report written to: {out}")
+    print(f"Report NOT written to {out}: {log.unwritten}" if log.unwritten
+          else f"Report written to: {out}")  # fmt: skip
     corpus.close()
     # background runs tell the owner what waits — shown by main() after the lock is released
     summary = waiting_summary(engine, report) if background else None

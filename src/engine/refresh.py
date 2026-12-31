@@ -33,7 +33,13 @@ from pathlib import Path
 from typing import Any
 
 from engine.calendars import federal_holiday, market_date
-from engine.index_days import LIST_STATE, TODO_STATE, known_through, read_through
+from engine.index_days import (
+    LIST_STATE,
+    TODO_STATE,
+    known_through,
+    read_through,
+    up_to_date,
+)
 from engine.sec.client import SecClient, iso
 from engine.sec.documents import ingest_filing
 from engine.sec.events import build_events, events
@@ -182,7 +188,8 @@ def days_to_read(
         return sorted(set(recent) | set(pending))
     last = date.fromisoformat(done)
     new = business_days(last + timedelta(days=1), yesterday)
-    finished = business_days(last - timedelta(days=10), last)
+    # holidays have no index: re-reading one would skip the real day before it
+    finished = [d for d in business_days(last - timedelta(days=10), last) if not federal_holiday(d)]
     recheck = finished[-recheck_days:] if recheck_days else []
     return sorted(set(new) | set(pending) | set(recheck))
 
@@ -590,16 +597,15 @@ def _check_past_due(
     client: SecClient, engine: sqlite3.Connection, report: RunReport, names: dict[str, str],
     today: date, now: datetime,
 ) -> None:  # fmt: skip
-    """A company whose report is past due while an index day before the due date is unread:
-    fetch its filing list (one request), which settles whether it filed (D-SEC-36)."""
+    """A company whose report is past due while any index day up to yesterday is unread: fetch
+    its filing list (one request), which settles whether it filed, late or not (D-SEC-36)."""
     for r in engine.execute(
-        "SELECT cik, min(due_date) AS due FROM filing_status WHERE filed IS NULL AND "
-        "due_date < ? GROUP BY cik ORDER BY cik",
+        "SELECT DISTINCT cik FROM filing_status WHERE filed IS NULL AND due_date < ? ORDER BY cik",
         (today.isoformat(),),
     ).fetchall():
         cik = r["cik"]
         known = known_through(engine, cik, today)
-        if cik not in names or known is None or r["due"] <= known.isoformat():
+        if cik not in names or known is None or up_to_date(known, today):
             continue
         problems: list[str] = []
         if _check(sync_filings(client, engine, cik, now, fresh=True), "filings", problems) is None:
@@ -806,6 +812,8 @@ def format_report(report: RunReport) -> str:
     if not report.companies:
         lines.append(f"no watchlist company in the index days read; {behind(report)}: later "
                      "filings are unknown" if behind(report)
+                     else "no watchlist company filed on the index days read; nothing to update"
+                     if report.still_missing
                      else "no watchlist company filed; nothing to update")  # fmt: skip
     for c in report.companies:
         head = f"{c.ticker} {c.name or ''} (CIK {c.cik})" + (" — first run: backfilled" if
@@ -827,7 +835,7 @@ def format_report(report: RunReport) -> str:
     if report.retrying:
         lines += ["", f"retried on the next run after a failure: {'; '.join(report.retrying)}"]
     if report.given_up:
-        lines += ["", f"given up after {RETRY_DAYS} days of failures, not stored: "
+        lines += ["", f"given up after {RETRY_DAYS} days of failures, may be incomplete: "
                   f"{'; '.join(report.given_up)}"]  # fmt: skip
     if any(report.m02.values()):
         lines.append("")

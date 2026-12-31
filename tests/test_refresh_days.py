@@ -258,3 +258,35 @@ def test_a_wholesale_403_block_stays_partial(make_client, dbs, clock):
     report, _ = quiet_run(make_client, dbs, clock, days, morning("2026-12-11"),
                           replace(CONFIG, tickers=("NOPE",)))  # fmt: skip
     assert report.status == "partial" and set(statuses(engine).values()) == {"pending"}
+
+
+def test_the_day_before_a_holiday_is_still_read_twice(make_client, dbs, clock):
+    """A holiday is written off at once, so it became the "last finished" day: the re-read for
+    late Form 4s asked for the holiday and skipped the real day before it."""
+    engine, _ = dbs
+    _backfilled(engine)
+    engine.execute("INSERT INTO refresh_day (day, status, processed_at) VALUES "
+                   "('2026-11-24', 'processed', 'x')")  # fmt: skip
+    days = {"2026-11-24": index("2026-11-24"), "2026-11-25": index("2026-11-25"),
+            "2026-11-26": DENIED, "2026-11-27": index("2026-11-27")}  # fmt: skip
+    quiet_run(make_client, dbs, clock, days, morning("2026-11-27"))  # reads 25 and Thanksgiving
+    assert statuses(engine)["2026-11-26"] == "no_index"
+    days["2026-11-25"] = index("2026-11-25", ("8-K", EIGHT_K))  # landed a day later
+    report, t = quiet_run(make_client, dbs, clock, days, morning("2026-11-28"))
+    asked = [c[0] for c in t.calls]
+    assert index_url(d("2026-11-25")) in asked and index_url(d("2026-11-26")) not in asked
+    assert [c.new_filings for c in report.companies] == [[f"8-K {EIGHT_K}"]]
+
+
+def test_nothing_filed_is_limited_to_the_days_read_while_one_is_missing(make_client, dbs, clock):
+    engine, _ = dbs
+    _backfilled(engine)
+    engine.execute("INSERT INTO refresh_day (day, status, processed_at) VALUES "
+                   "('2026-12-04', 'processed', 'x')")  # fmt: skip
+    days = {"2026-12-04": index("2026-12-04"), "2026-12-07": DENIED,
+            "2026-12-08": index("2026-12-08")}  # fmt: skip
+    report, _ = quiet_run(make_client, dbs, clock, days, morning("2026-12-09"))
+    assert report.companies == [] and report.still_missing == ["2026-12-07"]
+    text = format_report(report)
+    assert "filed on the index days read; nothing to update" in text
+    assert "no watchlist company filed; nothing to update" not in text

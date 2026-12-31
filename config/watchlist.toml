@@ -39,6 +39,6 @@ missing_days = 30      # a missing daily index is asked again for this many days
 
 [backup]
 # After each refresh engine.db (your decisions, estimate history) is copied here, checked, one
-# file per day (D-STO-41). A folder on another drive also protects against a disk failure.
-folder = "data/backups"
+# file per day (D-STO-41). Without `folder` the copies go to backups\ in the data folder. A
+# folder on another drive also protects against a disk failure, e.g. folder = "E:/engine-backups"
 keep_days = 7          # daily copies kept; older copies made by the engine are deleted

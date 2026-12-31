@@ -162,3 +162,28 @@ def test_runs_page_names_the_steps_with_errors(script, monkeypatch):
     rc = runs_and_costs(script.engine, "2026-12-31T15:00:00+00:00")
     assert [r["steps_note"] for r in rc["runs"]] == ["errors in: Money flow"] * 2
     assert str(rc["read_through"]) == "2026-12-29"
+
+
+def test_a_locked_log_file_stops_neither_the_steps_nor_the_backup(
+    script, tmp_path, monkeypatch, capsys
+):
+    real = Path.write_text
+
+    def locked(self, *a, **k):
+        if self.name.startswith("refresh_"):
+            raise PermissionError("the file is open in another program")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "write_text", locked)
+    code, _, _ = script.run()
+    row, rep = _row(script.engine)
+    assert (code, row["status"]) == (0, "ok") and rep["steps"][-1]["step"] == "Backup of engine.db"
+    assert len(list((tmp_path / "bk").iterdir())) == 1
+    assert "Report NOT written" in capsys.readouterr().out
+
+
+def test_a_run_on_scratch_data_does_not_touch_the_real_backups(tmp_path):
+    from engine.store.backup import settings
+
+    default = tmp_path / "scratch" / "backups"
+    assert settings(ROOT / "config" / "watchlist.toml", default) == (default, 7, "")

@@ -92,7 +92,7 @@ Freshness is event-driven (SEC data changes only when a company files); backstop
 - Scheduling (`scripts/register_tasks.ps1`, owner runs it): task 1 daily 02:00 local, wakes from sleep, runs only while logged on (locked is fine). Task 2 at logon: if the 02:00 run was missed, a Windows prompt asks before catching up (owner choice 2026-10-07); "No" is remembered for that night.
 
 ## Backup and restore of engine.db (D-STO-41)
-`config/watchlist.toml` `[backup]`: `folder` (default `data/backups`) and `keep_days` (7). The default folder is on the same disk: it covers a damaged or wrongly changed database, not a lost disk. A folder on another drive covers both.
+`config/watchlist.toml` `[backup]`: `folder` (when unset: `backups/` in the data folder in use, so a run on scratch data, `ENGINE_DATA_DIR`, never replaces a real copy) and `keep_days` (7). The default folder is on the same disk: it covers a damaged or wrongly changed database, not a lost disk. A folder on another drive covers both.
 
 To restore:
 1. Close the app and wait until no refresh runs (`data/refresh.lock` is gone).
