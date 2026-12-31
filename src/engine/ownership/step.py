@@ -62,6 +62,7 @@ CLUSTER_DAYS = 90  # MY cluster window
 CLUSTER_MIN = 3  # † distinct opportunistic buyers
 WINDOWS = (("MY", "12 months"), ("PT", "3 months"), ("ST", "30 days"))
 NET_TEXTS = ("net_buy", "net_sell", "plan_only", "none")
+RULES = "m07-2"  # row rules: a change recomputes every company once (D-M07-22…25)
 CONFIG = Path(__file__).resolve().parents[3] / "config" / "ownership.toml"
 BUY_FLOOR_USD = 10_000.0  # † D-M07-17: buys under this priced $ are recorded, not alerted
 # refresh_state `m07_alert:<cik>:<day>` details: an alert, or a baseline with its reason
@@ -160,9 +161,31 @@ def _amend_text(rows: Iterable[Row]) -> str:
     if any(r.match == "code" for r in rows if r.restates):
         return (
             "4/A replaces the original rows (matched on owner, date, shares; where the "
-            "shares differ, on owner, date and code — the only candidate, D-M07-15)"
+            "shares differ, on owner, date and code — the only candidate, D-M07-15, or "
+            "equal counts paired in order, D-M07-24)"
         )
     return "4/A replaces the original rows (matched on owner, date, shares)"
+
+
+def counted(rows: Iterable[Row], *, day: str | None = None) -> list[Row]:
+    """Rows that count in $ and shares: a trade on two related holders' forms counts once
+    (D-M07-23). With `day`, a row whose counted twin was filed on another day stays in."""
+    return [r for r in rows if r.same_as is None or (day is not None and r.same_as.day != day)]
+
+
+def _same_text(rows: Iterable[Row], day: str) -> list[str]:
+    """Names both filers of a trade counted once."""
+    out: dict[str, int] = {}
+    for r in rows:
+        k = r.same_as
+        if k is None:
+            continue
+        what = "counted once" if k.day == day else f"filed {k.day}: counted once in net flow"
+        key = (f"same trade on two related holders' forms: {k.owner_name or k.owner_cik} "
+               f"({k.accession}) and {r.owner_name or r.owner_cik} ({r.accession}), {what} "
+               "(D-M07-23)")  # fmt: skip
+        out[key] = out.get(key, 0) + 1
+    return [f"{k}, {n} row(s)" for k, n in out.items()]
 
 
 def _buy_class(r: Row, verdicts) -> str:
@@ -174,7 +197,7 @@ def _buy_class(r: Row, verdicts) -> str:
 
 def _cluster(eff: list[Row], verdicts, day: str) -> int:
     lo = (date.fromisoformat(day) - timedelta(days=CLUSTER_DAYS)).isoformat()
-    return len({r.owner_cik for r in eff if r.kind == "buy" and r.owner_cik
+    return len({(r.same_as or r).owner_cik for r in eff if r.kind == "buy" and r.owner_cik
                 and lo < r.day <= day and _buy_class(r, verdicts) == "opportunistic"})  # fmt: skip
 
 
@@ -190,20 +213,22 @@ def buy_days(ticker: str, issuer: Issuer, cards: dict[str, Card], verdicts, mark
         open_rows = [r for r in rows if r.kind == "buy"]
         present = {_buy_class(r, verdicts) for r in rows}
         text = next(c for c in BUY_ORDER if c in present)
-        usd = [r.usd for r in open_rows if r.usd is not None]
+        once = counted(open_rows, day=day)
+        usd = [r.usd for r in once if r.usd is not None]
         value = sum(usd) if usd else None
         parts = []
         if open_rows:
-            sh = sum(r.shares or 0 for r in open_rows)
+            sh = sum(r.shares or 0 for r in once)
             parts.append(
-                f"open-market P: {len(open_rows)} row(s), {shares_txt(sh)} shares, "
+                f"open-market P: {len(once)} row(s), {shares_txt(sh)} shares, "
                 f"{money(value)}"
                 + (
-                    f" ({len(open_rows) - len(usd)} without a price, not in $)"
-                    if len(usd) < len(open_rows)
+                    f" ({len(once) - len(usd)} without a price, not in $)"
+                    if len(usd) < len(once)
                     else ""
                 )
             )
+        parts += _same_text(open_rows, day)
         buyers: dict[str, str] = {}
         for r in rows:
             v = cls_mod.class_of(verdicts, r.owner_cik, r.txn_date)
@@ -270,12 +295,14 @@ def sale_days(issuer: Issuer, cards: dict[str, Card], market: Market | None) -> 
     for day, rows in sorted(days.items()):
         statuses = {cards[r.accession].sale_status(r) for r in rows if r.accession in cards}
         text = next((c for c in SALE_ORDER if c in statuses), "non_plan_unclassified")
-        usd = [r.usd for r in rows if r.usd is not None]
+        once = counted(rows, day=day)
+        usd = [r.usd for r in once if r.usd is not None]
         value = sum(usd) if usd else None
-        sh = sum(r.shares or 0 for r in rows)
-        parts = [f"S rows: {len(rows)}, {shares_txt(sh)} shares, {money(value)}"
-                 + (f" ({len(rows) - len(usd)} without a price, not in $)"
-                    if len(usd) < len(rows) else "")]  # fmt: skip
+        sh = sum(r.shares or 0 for r in once)
+        parts = [f"S rows: {len(once)}, {shares_txt(sh)} shares, {money(value)}"
+                 + (f" ({len(once) - len(usd)} without a price, not in $)"
+                    if len(usd) < len(once) else "")]  # fmt: skip
+        parts += _same_text(rows, day)
         warnings = []
         for acc in _forms(rows):
             c = cards.get(acc)
@@ -363,6 +390,16 @@ def _usd(rows: list[Row]) -> float | None:
     return sum(vals) if vals else None
 
 
+def unscored_text(rows: list[Row]) -> str:
+    """P / S rows left out because the security is not (known to be) common equity."""
+    names: dict[str, int] = {}
+    for r in rows:
+        label = "unclassified title" if r.kind == "unclassified_security" else "other security"
+        key = f"{label} “{r.title or 'no title'}” ({r.code})"
+        names[key] = names.get(key, 0) + 1
+    return "shown, not scored (D-M07-22): " + ", ".join(f"{k} {n} row(s)" for k, n in names.items())
+
+
 def net_flow(issuer: Issuer, tf: str, end: date, history_start: str | None,
              market: Market | None, latest_form: Source | None) -> NetFlow:  # fmt: skip
     start = window_start(end, tf)
@@ -377,6 +414,10 @@ def net_flow(issuer: Issuer, tf: str, end: date, history_start: str | None,
         return nf
     rows = [r for r in issuer.effective() if r.txn_date and start.isoformat() < r.txn_date
             <= end.isoformat() and r.kind in ("buy", "sale")]  # fmt: skip
+    twins = [r for r in rows if r.same_as is not None]
+    rows = counted(rows)
+    skipped = [r for r in issuer.effective() if r.txn_date and start.isoformat() < r.txn_date
+               <= end.isoformat() and r.kind.endswith("_security")]  # fmt: skip
     p = [r for r in rows if r.kind == "buy"]
     s = [r for r in rows if r.kind == "sale"]
     npl = [r for r in s if r.plan == "non_plan"]
@@ -388,18 +429,30 @@ def net_flow(issuer: Issuer, tf: str, end: date, history_start: str | None,
     nf.plan_na_usd, nf.plan_na_shares = _usd(pna), sum(r.shares or 0 for r in pna)
     nf.gross_usd, nf.gross_shares = _usd(s), sum(r.shares or 0 for r in s)
     nf.insiders = len({r.owner_cik for r in rows if r.owner_cik})
-    nf.sources = _sources(rows) or ([latest_form] if latest_form else [])
+    nf.sources = _sources(rows + twins) or ([latest_form] if latest_form else [])
     if not nf.sources:
         nf.missing, nf.method = "no Form 4 stored for this company", head
         return nf
-    unpriced = sum(1 for r in p + npl if r.usd is None)
+    no_price = [r for r in p + npl if r.usd is None]
+    unpriced = len(no_price)
     if not rows:
         nf.text = "none"
     elif not p and not npl:
         nf.text = "plan_only"
     else:
-        nf.value = (nf.p_usd or 0.0) - (nf.np_usd or 0.0)
-        nf.text = "net_buy" if nf.value > 0 else "net_sell"
+        value = (nf.p_usd or 0.0) - (nf.np_usd or 0.0)
+        if not unpriced:
+            nf.value, nf.text = value, "net_buy" if value > 0 else "net_sell"
+        else:  # D-M07-25: an unpriced row has no $; the direction comes from the net shares
+            net = nf.p_shares - nf.np_shares
+            if any(r.shares is None for r in p + npl) or not net:
+                nf.missing, nf.method = f"unpriced rows ({unpriced})", head
+                return nf
+            nf.text = "net_buy" if net > 0 else "net_sell"
+            # the priced part is shown as the $ only when it covers both sides and agrees
+            sides = [x for x in (p, npl) if x]
+            if all(_usd(x) is not None for x in sides) and value * net > 0:
+                nf.value = value
     parts = [
         head,
         f"open-market P {len(p)} row(s) {shares_txt(nf.p_shares)} sh {money(nf.p_usd)}",
@@ -410,7 +463,18 @@ def net_flow(issuer: Issuer, tf: str, end: date, history_start: str | None,
         f"insiders {nf.insiders}",
     ]
     if unpriced:
-        parts.append(f"{unpriced} P / non-plan S row(s) without a price, not in $")
+        parts.append(f"{unpriced} P / non-plan S row(s) without a price, not in $: direction "
+                     "from net shares"
+                     + ("" if nf.value is not None else ", net $ not stated")
+                     + " (D-M07-25)")  # fmt: skip
+    if twins:
+        parts.append(f"{len(twins)} row(s) of a related holder's form left out as the same trade: "
+                     + ", ".join(sorted({f"{r.owner_name or r.owner_cik} = "
+                                         f"{r.same_as.owner_name or r.same_as.owner_cik}"
+                                         for r in twins if r.same_as}))
+                     + " (D-M07-23)")  # fmt: skip
+    if skipped:
+        parts.append(unscored_text(skipped))
     if nf.text == "plan_only":
         parts.append("net $ not applicable: plan sales only")
     if nf.text == "none":
@@ -443,6 +507,9 @@ class CompanyPass:
     links_by_code: int = 0  # 4/A links made on owner, date and code (D-M07-15)
     link_log: list[str] = field(default_factory=list)  # 4/A rows kept apart
     recomputed: bool = False
+    rules_changed: bool = False  # first pass under RULES: every stored day row re-read
+    removed: list[str] = field(default_factory=list)  # day rows no longer supported
+    unscored: list[Row] = field(default_factory=list)  # D-M07-22: listed when recomputed
     # per timeframe: None = an open-market buy in the window; "written" / "unchanged" = the
     # explicit missing row (D-M07-13)
     no_buy: dict[str, str | None] = field(default_factory=dict)
@@ -516,7 +583,7 @@ def _fingerprint(engine: sqlite3.Connection, cik: str, year: int) -> str:
     row = engine.execute(
         "SELECT count(*), max(parsed_at) FROM form4_doc WHERE issuer_cik = ?", (cik,)
     ).fetchone()
-    return json.dumps({"forms": row[0], "parsed": row[1], "year": year})
+    return json.dumps({"forms": row[0], "parsed": row[1], "year": year, "rules": RULES})
 
 
 def _write(engine: sqlite3.Connection, cik: str, ticker: str, d: DayRow) -> int:
@@ -626,7 +693,9 @@ def company_pass(
     cp = CompanyPass(ticker, cik)
     cp.history_start = coverage_start(engine, cik)
     fp = _fingerprint(engine, cik, today.year)
-    due = force or _state(engine, f"m07_pass:{cik}") != fp
+    last = _state(engine, f"m07_pass:{cik}")
+    due = force or last != fp
+    cp.rules_changed = last is not None and f'"rules": "{RULES}"' not in last
     first = _state(engine, f"m07_baseline:{cik}") is None
 
     engine.execute("BEGIN")
@@ -640,6 +709,7 @@ def company_pass(
     issuer = rows_mod.load(engine, cik)
     cp.forms = len(issuer.by_accession())
     cp.rows = len(issuer.rows)
+    cp.unscored = [r for r in issuer.effective() if r.kind.endswith("_security")]
     verdicts = cls_mod.compute(issuer, cp.history_start, today.year)
     for v in verdicts.values():
         if v.year == today.year:
@@ -660,10 +730,16 @@ def company_pass(
             for sig, rows in (("insider_buy", cp.buys), ("insider_sale", cp.sales)):
                 keep = [d.day for d in rows]
                 marks = ",".join("?" * len(keep)) or "''"
+                stale = (f"FROM signal WHERE cik = ? AND module_id = ? AND signal = ? AND "
+                         f"as_of NOT IN ({marks}) AND NOT ({_MISSING_ROW})")  # fmt: skip
+                cp.removed += [
+                    f"{sig} {x[0]}"
+                    for x in engine.execute(
+                        f"SELECT DISTINCT as_of {stale} ORDER BY as_of", (cik, MODULE, sig, *keep)
+                    )
+                ]
                 engine.execute(
-                    f"DELETE FROM signal WHERE cik = ? AND module_id = ? AND signal = ? AND "
-                    f"as_of NOT IN ({marks}) AND NOT ({_MISSING_ROW})",
-                    (cik, MODULE, sig, *keep),
+                    f"DELETE {stale}", (cik, MODULE, sig, *keep)
                 )  # stale days (a re-parse or a 4/A moved a row); D-M07-13 rows stay
                 for d in rows:
                     cp.signals += _write(engine, cik, ticker, d)
@@ -757,6 +833,14 @@ def run_local_part(engine: sqlite3.Connection, comps: dict[str, str], now: datet
     ]
     lines += [f"  alert: {a}" for a in op.alerts]
     lines += [f"  converted to baseline (older filing, D-M07-17): {a}" for a in op.converted]
+    changed = [c.ticker for c in cs if c.rules_changed]
+    if changed:
+        lines.append(f"  row rules {RULES} (D-M07-22…25): stored day rows recomputed once for "
+                     f"{', '.join(changed)}")  # fmt: skip
+    lines += [f"  {c.ticker}: day rows removed (no longer supported by a stored form): "
+              f"{', '.join(c.removed)}" for c in cs if c.removed]  # fmt: skip
+    lines += [f"  {c.ticker}: {unscored_text(c.unscored)}" for c in cs
+              if c.recomputed and c.unscored]  # fmt: skip
     lines += [f"  {c.ticker}: {x}" for c in cs if c.recomputed for x in c.link_log]  # D-M07-15
     lines += [f"  {c.ticker}: error — {c.error}" for c in cs if c.error]
     return lines

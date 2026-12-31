@@ -1015,3 +1015,190 @@ def test_insiders_tab_and_overview_render(tmp_path):
         assert "object at 0x" not in html  # no Python object rendered (D-UI-7)
         over = c.get("/c/NVDA").text
         assert "Insiders (M07)" in over and "no open-market buy stored" in over
+
+
+# --- audit fixes AUD-26, -27, -53, -54 (D-M07-22…25) -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("title", "kind"),
+    [
+        ("Common Stock", "common"),
+        ("Class A Common Stock, par value $0.001", "common"),
+        ("Class C Capital Stock", "common"),
+        ("Ordinary Shares", "common"),
+        ("Common Shares of Beneficial Interest", "common"),
+        ("American Depositary Shares", "common"),
+        ("Common Stock (and associated Preferred Stock Purchase Rights)", "common"),
+        ("8.00% Series A Perpetual Strike Preferred Stock", "other"),
+        ("Depositary Shares, each representing 1/1000th of a share of Preferred Stock", "other"),
+        ("Common Stock Purchase Warrant", "other"),
+        ("5.25% Senior Notes due 2030", "other"),
+        ("Restricted Stock Units", "unclassified"),
+        ("", "unclassified"),
+        (None, "unclassified"),
+    ],
+)
+def test_aud27_security_kind(title, kind):
+    assert rows.security_kind(title) == kind
+
+
+def _titled(xml: bytes, title: str) -> bytes:
+    return xml.replace(b"<value>Common Stock</value>", f"<value>{title}</value>".encode())
+
+
+def test_aud27_preferred_and_unknown_titles_are_shown_not_scored(dbs):
+    engine, _ = dbs
+    buy = [("2026-09-28", "P", 1000, 100, "A", 5000, "D")]
+    pref = _titled(form4(XSEM, "0000000761", "Pref Buyer", buy), "Series A Preferred Stock")
+    put(engine, pref, "0000000042-26-000901", XSEM, "2026-09-29")
+    odd = _titled(form4(XSEM, "0000000762", "Odd Buyer", buy), "Growth Interests")
+    put(engine, odd, "0000000042-26-000902", XSEM, "2026-09-30")
+    record_coverage(engine, XSEM, "2022-10-01", NOW)
+    cp = run_pass(engine, XSEM)
+    assert signals(engine, XSEM, "insider_buy") == [] and cp.classes == {}
+    assert len(signals(engine, XSEM, "insider_buy", missing=True)) == 1  # no qualifying buy
+    nf = cp.net["MY"]
+    assert nf.text == "none" and "other security “Series A Preferred Stock” (P) 1 row" in nf.method
+    assert "unclassified title “Growth Interests” (P) 1 row" in nf.method
+    v = views.company_view(engine, XSEM, TODAY)
+    assert {(c.kind, c.class_text) for c in v.cards} == {
+        ("unscored", "other security"), ("unscored", "security unclassified")}  # fmt: skip
+    assert {t["class"] for t in v.txns} == {
+        "other security, not scored", "security unclassified, not scored"}  # fmt: skip
+    engine.execute("DELETE FROM refresh_state WHERE name LIKE 'm07_pass:%'")
+    lines = step.run_local_part(engine, {"XSEM": XSEM}, NOW)
+    assert any("XSEM: shown, not scored" in x and "Growth Interests" in x for x in lines)
+
+
+def test_aud27_preferred_holdings_stay_out_of_the_common_stake(dbs):
+    engine, _ = dbs
+    xml = form4(XSEM, "0000000763", "Two Lines", [("2026-09-28", "S", 100, 10, "D", 900, "D")],
+                holdings=[(5000, "I")])  # fmt: skip
+    head, tail = xml.split(b"<nonDerivativeHolding>")
+    xml = head + b"<nonDerivativeHolding>" + _titled(tail, "Series B Preferred Stock")
+    put(engine, xml, "0000000042-26-000903", XSEM, "2026-09-29")
+    [card] = build_cards(rows.load(engine, XSEM), {}, None)
+    assert card.stake_after == 900 and "1 line of another security apart" in card.stake_note
+
+
+SALES = [("2026-05-27", "S", 758_561, 50, "D", 9_000_000, "I"),
+         ("2026-05-27", "S", 332_639, 51, "D", 8_667_361, "I")]  # fmt: skip
+
+
+def test_aud26_related_holders_forms_count_once_and_name_both(dbs):
+    engine, _ = dbs
+    for acc, o, name in (("0000000042-26-000911", "0000000771", "FUND CAPITAL LTD"),
+                         ("0000000042-26-000912", "0000000772", "PARTNER DAVID")):  # fmt: skip
+        put(engine, form4(XSEM, o, name, SALES), acc, XSEM, "2026-05-29")
+    record_coverage(engine, XSEM, "2022-10-01", NOW)
+    cp = run_pass(engine, XSEM)
+    once = 758_561 * 50 + 332_639 * 51
+    [sale] = signals(engine, XSEM, "insider_sale")
+    assert float(sale["value"]) == once and "S rows: 2, 1,091,200 shares" in sale["method"]
+    assert "FUND CAPITAL LTD (0000000042-26-000911) and PARTNER DAVID" in sale["method"]
+    nf = cp.net["MY"]
+    assert nf.value == -once and nf.insiders == 1 and nf.np_shares == 1_091_200
+    assert "PARTNER DAVID = FUND CAPITAL LTD" in nf.method
+    v = views.company_view(engine, XSEM, TODAY)
+    assert len(v.cards) == 2  # both forms stay visible
+    assert any("same trade as FUND CAPITAL LTD" in n for c in v.cards for n in c.notes)
+
+
+def test_aud26_what_is_never_collapsed(dbs):
+    engine, _ = dbs
+    acc = iter(range(920, 960))
+
+    def add(owner, txns, filed="2026-05-29"):
+        put(engine, form4(XSEM, owner, f"Owner {owner[-1]}", txns),
+            f"0000000042-26-000{next(acc)}", XSEM, filed)  # fmt: skip
+
+    def twins():
+        return sum(r.same_as is not None for r in rows.load(engine, XSEM).rows)
+
+    # one owner's own repeated fills, on one form or two
+    add("0000000781", [("2026-05-27", "S", 101, 50, "D", 900, "I")] * 2)
+    add("0000000781", [("2026-05-27", "S", 101, 50, "D", 900, "I")])
+    # two directors each selling the same tax-sized lot of their own (direct) shares
+    add("0000000782", [("2026-05-28", "S", 1234, 60, "D", 5000, "D")])
+    add("0000000783", [("2026-05-28", "S", 1234, 60, "D", 5000, "D")])
+    # identical grants
+    add("0000000784", [("2026-05-26", "A", 999, 0, "A", 999, "I")])
+    add("0000000785", [("2026-05-26", "A", 999, 0, "A", 999, "I")])
+    # a round lot at one price with nothing else in common
+    add("0000000786", [("2026-05-25", "S", 1000, 70, "D", 10, "I")])
+    add("0000000787", [("2026-05-25", "S", 1000, 70, "D", 20, "D")])
+    assert twins() == 0
+    # rows pair one to one: a second holder's single row matches one of two fills
+    add("0000000788", [("2026-05-27", "S", 101, 50, "D", 900, "I")])
+    assert twins() == 1
+
+
+def test_aud53_unpriced_buy_is_not_net_sell(dbs):
+    engine, _ = dbs
+    trade(engine, XSEM, "0000000791", "No Price", "2026-09-20", "P", 1000, None)
+    record_coverage(engine, XSEM, "2022-10-01", NOW)
+    nf = run_pass(engine, XSEM).net["MY"]
+    assert nf.text == "net_buy" and nf.value is None and "net $ not stated" in nf.method
+    # a priced sale larger in shares: the shares decide, no $ from one side only
+    trade(engine, XSEM, "0000000792", "Seller", "2026-09-21", "S", 5000, 10)
+    nf = run_pass(engine, XSEM).net["MY"]
+    assert nf.text == "net_sell" and nf.value is None
+    # a priced buy as well: the priced part covers both sides and agrees
+    trade(engine, XSEM, "0000000793", "Priced", "2026-09-22", "P", 10, 10)
+    nf = run_pass(engine, XSEM).net["MY"]
+    assert nf.text == "net_sell" and nf.value == 100 - 50_000
+    # equal shares: no direction
+    trade(engine, XSEM, "0000000794", "Even", "2026-09-23", "P", 3990, 10)
+    nf = run_pass(engine, XSEM).net["MY"]
+    assert nf.text is None and nf.missing == "unpriced rows (1)"
+
+
+def test_aud54_amendment_matches_the_same_code_first(dbs):
+    engine, _ = dbs
+    o = "0000000795"
+    # exercise and sale of equal size; the 4/A restates only the sale
+    put(engine, form4(XSEM, o, "Exerciser", [("2026-05-04", "S", 100, 10, "D", 0, "D"),
+                                             ("2026-05-04", "M", 100, 1, "A", 100, "D")]),
+        "0000000042-26-000971", XSEM, "2026-05-05")  # fmt: skip
+    put(engine, form4(XSEM, o, "Exerciser", [("2026-05-04", "S", 100, 11, "D", 0, "D")],
+                      doc_type="4/A"),
+        "0000000042-26-000972", XSEM, "2026-05-08", "4/A")  # fmt: skip
+    record_coverage(engine, XSEM, "2022-10-01", NOW)
+    run_pass(engine, XSEM)
+    [sale] = signals(engine, XSEM, "insider_sale")
+    assert float(sale["value"]) == 1_100 and sale["as_of"] == "2026-05-05"
+    # both sales corrected: equal counts pair in order
+    q = "0000000796"
+    m = rows.match_amendments(
+        [("a", 1, q, "d", 100.0, "S", "4"), ("a", 2, q, "d", 200.0, "S", "4"),
+         ("b", 1, q, "d", 110.0, "S", "4/A"), ("b", 2, q, "d", 210.0, "S", "4/A")]
+    )  # fmt: skip
+    assert m.links == [("b", 1, "a", 1, "code"), ("b", 2, "a", 2, "code")] and not m.unmatched
+    # a corrected code still matches on owner, date and shares
+    m = rows.match_amendments(
+        [("a", 1, q, "d", 100.0, "P", "4"), ("b", 1, q, "d", 100.0, "S", "4/A")]
+    )
+    assert m.links == [("b", 1, "a", 1, "shares")]
+
+
+def test_new_row_rules_recompute_once_and_report_removed_days(dbs):
+    engine, _ = dbs
+    xml = _titled(form4(XSEM, "0000000797", "Pref", [("2026-09-28", "P", 10, 100, "A", 10, "D")]),
+                  "Series A Preferred Stock")  # fmt: skip
+    put(engine, xml, "0000000042-26-000981", XSEM, "2026-09-29")
+    record_coverage(engine, XSEM, "2022-10-01", NOW)
+    run_pass(engine, XSEM)
+    # as an older pass left it: a day row for the preferred buy, a fingerprint without rules
+    step._write(engine, XSEM, "XSEM", step.DayRow("insider_buy", "2026-09-29", "unclassified",
+                1000.0, "old", [Source("0000000042-26-000981", "2026-09-29", "A", "Form 4")],
+                ("PT", "ST")))  # fmt: skip
+    engine.execute(
+        "UPDATE refresh_state SET detail = '{\"forms\": 1}' WHERE name LIKE 'm07_pass:%'"
+    )
+    lines = step.run_local_part(engine, {"XSEM": XSEM}, NOW)
+    assert any("row rules m07-2" in x and "XSEM" in x for x in lines)
+    assert any("day rows removed" in x and "insider_buy 2026-09-29" in x for x in lines)
+    assert signals(engine, XSEM, "insider_buy") == []
+    again = step.run_local_part(engine, {"XSEM": XSEM}, NOW)
+    assert "recomputed after new Form 4s: none" in again[0] and len(again) == 1

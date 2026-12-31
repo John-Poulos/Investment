@@ -21,6 +21,7 @@ from bisect import bisect_right
 from dataclasses import dataclass, field
 
 from engine.financials import shares as fshares
+from engine.ownership import rows as rows_mod
 from engine.ownership.classes import Verdict, class_of
 from engine.ownership.rows import HoldingLine, Issuer, Row
 
@@ -158,6 +159,8 @@ class Card:
     sales: list[Row] = field(default_factory=list)  # effective S
     others: list[Row] = field(default_factory=list)  # not in total
     replaced: list[Row] = field(default_factory=list)  # replaced by a later 4/A
+    # P / S rows on preferred, notes, ... or an unreadable title: shown, not scored (D-M07-22)
+    unscored: list[Row] = field(default_factory=list)
     stake_after: float | None = None
     stake_lines: int = 0
     stake_note: str = ""
@@ -166,6 +169,11 @@ class Card:
     cover: Measure | None = None
     float_: Measure | None = None
     adv: Measure | None = None
+
+    @property
+    def same_trades(self) -> list[Row]:
+        """Rows counted on a related holder's form instead of this one (D-M07-23)."""
+        return [r for r in self.buys + self.sales if r.same_as is not None]
 
     # totals -------------------------------------------------------------------------
     @staticmethod
@@ -213,7 +221,8 @@ class Card:
 
     @property
     def last_trade(self) -> str:
-        dates = [r.txn_date for r in (self.buys + self.sales + self.issuer_buys) if r.txn_date]
+        traded = self.buys + self.sales + self.issuer_buys or self.unscored
+        dates = [r.txn_date for r in traded if r.txn_date]
         return max(dates) if dates else self.filed
 
     def scaled(self, shares: float | None, market: Market) -> float | None:
@@ -243,10 +252,16 @@ class Card:
 def stake(rows: list[Row], holdings: list[HoldingLine]) -> tuple[float | None, int, int, str]:
     """(stake after, non-derivative lines counted, derivative lines, note) for one form."""
     lines: dict[tuple, float] = {}
+    other: set[tuple] = set()  # preferred, notes, ...: never added to the common stake
     for r in sorted(rows, key=lambda x: x.line):
         if r.table_kind == "non_derivative" and r.shares_after is not None:
+            if rows_mod.security_kind(r.title) == "other":
+                other.add((r.title, r.direct_indirect, r.nature))
+                continue
             lines[(r.title, r.direct_indirect, r.nature)] = r.shares_after
     held = [h for h in holdings if h.table_kind == "non_derivative" and h.shares is not None]
+    apart = len(other) + sum(rows_mod.security_kind(h.title) == "other" for h in held)
+    held = [h for h in held if rows_mod.security_kind(h.title) != "other"]
     deriv = sum(1 for r in rows if r.table_kind == "derivative") + sum(
         1 for h in holdings if h.table_kind == "derivative"
     )
@@ -255,6 +270,8 @@ def stake(rows: list[Row], holdings: list[HoldingLine]) -> tuple[float | None, i
         return None, 0, deriv, "missing: no non-derivative line with shares owned"
     total = sum(lines.values()) + sum(h.shares or 0 for h in held)
     note = f"{n} non-derivative line{'s' if n != 1 else ''}"
+    if apart:
+        note += f"; {apart} line{'s' if apart != 1 else ''} of another security apart"
     if rows and rows[0].parser_version < "form4-2":
         note += " (traded lines only: holding lines not parsed yet, re-parse pending)"
     if deriv:
@@ -276,8 +293,10 @@ def build_cards(
                 c.replaced.append(r)
                 continue
             bucket = {"buy": c.buys, "sale": c.sales, "issuer_buy": c.issuer_buys}
+            if r.kind.endswith("_security"):
+                c.unscored.append(r)
             bucket.get(r.kind, c.others).append(r)
-        if not (c.buys or c.sales or c.issuer_buys or c.replaced):
+        if not (c.buys or c.sales or c.issuer_buys or c.replaced or c.unscored):
             continue
         c.stake_after, c.stake_lines, c.derivative_lines, c.stake_note = stake(
             rows, issuer.holdings.get(acc, [])
