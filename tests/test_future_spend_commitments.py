@@ -894,3 +894,45 @@ def test_a_deposit_scope_does_not_reach_the_next_amount():
     )
     ts = cm.scan_text(q, "2026-06-27")
     assert [(f.category, f.amount / B) for f in ts.findings] == [("customer_deposit", 1.2)]
+
+
+@pytest.mark.parametrize(
+    ("quote", "taken"),
+    [
+        # the purchase wording nearest the amount wins over credit or customer words before it
+        (
+            "As of June 30, 2026, in addition to amounts available under our revolving credit "
+            "facility, we had purchase commitments of $5.0 billion for components.",
+            [("supply_capacity", 5.0)],
+        ),
+        (
+            "Excluding performance obligations and backlog, purchase obligations were $5.0 billion "
+            "as of June 30, 2026.",
+            [("purchase_total", 5.0)],
+        ),
+        # a supplier partnership is not a customer arrangement
+        (
+            "Under the strategic partnership with our foundry, our supply and capacity obligations "
+            "were $7 billion as of June 30, 2026.",
+            [("supply_capacity", 7.0)],
+        ),
+        # "of which" describes the first amount only
+        (
+            "As of June 30, 2026, we had purchase commitments of $5 billion, some of which are "
+            "with affiliates, and capital commitments of $3 billion for equipment.",
+            [("purchase_total", 5.0), ("ppe", 3.0)],
+        ),
+    ],
+)
+def test_review_own_commitments_are_not_lost_to_neighbouring_words(quote, taken):
+    ts = cm.scan_text(quote, "2026-06-30")
+    assert [(f.category, f.amount / B) for f in ts.findings] == taken
+
+
+def test_review_a_due_date_in_a_parenthesis_is_not_a_balance_date():
+    q = (
+        "As of June 30, 2026, purchase commitments totaled $20 billion ($5.0 billion through "
+        "December 31, 2028)."
+    )
+    ts = cm.scan_text(q, "2026-06-30")
+    assert ts.findings[0].amount == 20 * B and not any(f.after_period for f in ts.findings)

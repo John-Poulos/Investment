@@ -60,7 +60,15 @@ _OTHER_SECURITY = re.compile(
 _COMMON = re.compile(
     r"\bcommon\b|\bordinary shares?\b|\bcapital stock\b|\bclass [a-z] (?:stock|shares?)\b|"
     r"\bamerican deposit[ao]ry (?:shares?|receipts?)\b|\bADSs?\b|\bADRs?\b|"
+    r"\b(?:subordinate|multiple) voting shares?\b|"
     r"\bshares? of beneficial interest\b",
+    re.IGNORECASE,
+)
+# A title that opens with the common share is common whatever it mentions later ("Common Stock
+# (subject to repurchase rights)"), unless a warrant, right or note follows directly.
+_LEADS_COMMON = re.compile(
+    r"^\W*(?:class [a-z] )?(?:(?:non-?)?voting )?(?:common (?:stock|shares?)|ordinary shares?)\b"
+    r"(?!\W*(?:(?:and|purchase|pre-?funded)\W+)*(?:warrants?|rights?|options?|notes?)\b)",
     re.IGNORECASE,
 )
 
@@ -68,6 +76,8 @@ _COMMON = re.compile(
 def security_kind(title: str | None) -> str:
     """common | other | unclassified, from the Form 4 security title (D-M07-22)."""
     t = _PILL.sub(" ", title or "")
+    if _LEADS_COMMON.search(t):
+        return "common"
     if _OTHER_SECURITY.search(t):
         return "other"
     return "common" if _COMMON.search(t) else "unclassified"

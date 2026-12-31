@@ -180,9 +180,12 @@ REASON_NOT_PURCHASE = ("not a purchase obligation (aircraft trade-in, contingent
                        "commitment or letter of credit)")  # fmt: skip
 REASON_PREPAID = "a prepayment (an asset), not an outstanding commitment"
 # D-M05-28 (audit fix AUD-17): amounts that are not the filer's own purchase commitment.
-_PART_OF = re.compile(r"\bof which\b[^$;]{0,60}$", re.I)  # "$811.0 billion, of which $200.7 …"
+# "$811.0 billion, of which $200.7 …"; not "…, some of which are X, and commitments of $3 …"
+_PART_OF = re.compile(r"\bof which\b(?:(?!\band\b)[^$;]){0,60}$", re.I)
 _PART_AFTER = re.compile(r"^\s*of which\b", re.I)  # "…, $200.7 billion of which was short-term"
-_PURCHASE = re.compile(r"\bpurchase (?:and other )?(?:obligation|commitment)s?\b", re.I)
+_PURCHASE = re.compile(
+    r"\b(?:purchase|supply|capacity|inventory) (?:and other )?(?:obligation|commitment)s?\b", re.I
+)
 _CREDIT = re.compile(
     r"\bcredit (?:agreement|facilit|commitment)|\brevolving\b|\brevolver\b|\bterm loans?\b|"
     r"\blines? of credit\b|\bbridge (?:loan|facilit)|\blenders?\b|\bborrowing capacity\b",
@@ -316,22 +319,30 @@ def classify(window: str) -> str | None:
     return None
 
 
-def paren_date(text: str, n, s: int, e: int) -> date | None:
+def paren_date(text: str, n, s: int, e: int, pe: date | None = None) -> date | None:
     """The date stated with an amount inside its own parenthesis: "$12.8 billion as of
-    December 27, 2025 ($20.0 billion as of December 28, 2024)" (audit fix AUD-51)."""
+    December 27, 2025 ($20.0 billion as of December 28, 2024)" (audit fix AUD-51). A date
+    after the report's period end is a due date ("($5.0 billion through December 31, 2028)"),
+    not the date of a balance."""
     a = text.rfind("(", s, n.end)
     if a < 0 or ")" in text[a : n.end]:
         return None
     z = text.find(")", n.end, e)
     z = e if z < 0 else z
     m = _DATE.search(text, n.end, z) or _DATE.search(text, a, n.start)
-    return _as_date(m) if m else None
+    d = _as_date(m) if m else None
+    return None if d is not None and pe is not None and (d - pe).days > 5 else d
 
 
 def _not_own(sent: str, before: str) -> str | None:
     """Why an amount is not the filer's purchase commitment: credit, funding or a customer
-    arrangement. A sentence that also names purchase obligations is read per amount."""
-    where = before if _PURCHASE.search(sent) else sent
+    arrangement. A sentence that also names purchase obligations is read per amount, on the
+    words after the last purchase wording before it ("in addition to our credit facility, we
+    had purchase commitments of $5 billion" is the filer's own)."""
+    where = sent
+    if _PURCHASE.search(sent):
+        own = [m.end() for m in _PURCHASE.finditer(before)]
+        where = before[own[-1] :] if own else before
     for rx, why in ((_CREDIT, REASON_CREDIT), (_FUNDING, REASON_FUNDING),
                     (_CUSTOMER, REASON_CUSTOMER)):  # fmt: skip
         if rx.search(where):
@@ -531,7 +542,7 @@ def _sentence(text, s, e, scale, pe: date | None, out: TextScan, dup, read=None)
                                           n.raw))  # fmt: skip
             continue
         own = _AS_OF_DATE.search(before) or _AS_OF_DATE.search(after)
-        d = paired[i] if paired else paren_date(text, n, s, e)
+        d = paired[i] if paired else paren_date(text, n, s, e, pe)
         if d is None:
             d = _as_date(own) if own else sdate
         after_period = after_words or event is not None
