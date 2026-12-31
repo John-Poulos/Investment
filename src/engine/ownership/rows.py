@@ -58,7 +58,7 @@ _OTHER_SECURITY = re.compile(
     re.IGNORECASE,
 )
 _COMMON = re.compile(
-    r"\bcommon\b|\bordinary shares?\b|\bcapital stock\b|\bclass [a-z] (?:stock|shares?)\b|"
+    r"\bcommon(?![a-z])|\bordinary shares?\b|\bcapital stock\b|\bclass [a-z] (?:stock|shares?)\b|"
     r"\bamerican deposit[ao]ry (?:shares?|receipts?)\b|\bADSs?\b|\bADRs?\b|"
     r"\b(?:subordinate|multiple) voting shares?\b|"
     r"\bshares? of beneficial interest\b",
