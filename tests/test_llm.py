@@ -12,7 +12,13 @@ from engine.guidance.ledger import scan_all
 from engine.llm import guidance_reasons
 from engine.llm.provider import FakeProvider, load_settings
 from engine.llm.runs import run
-from engine.llm.verify import numbers, quote_found, unsupported_numbers
+from engine.llm.verify import (
+    numbers,
+    quote_found,
+    states_value,
+    unsupported_numbers,
+    wrong_direction,
+)
 from engine.sec.sections import resplit
 
 CIK = "0000000042"
@@ -47,6 +53,46 @@ def test_numbers_must_come_from_quotes_or_facts():
     facts = [D("125000000000"), D("145000000000"), D("2026")]
     assert unsupported_numbers("raised to $125-145 billion in 2026", [], facts) == set()
     assert unsupported_numbers("about $3 billion more", ["no figures here"], facts) == {D("3")}
+
+
+def test_number_and_scale_are_compared_together():
+    facts = [D("125000000000"), D("145000000000"), D("2026"), D("16")]
+    for ok in (
+        "raised to $125-145 billion in 2026", "to $125 billion to $145 billion", "$145B",
+        "between $125 and $145 billion", "$0.145 trillion", "a 16% rate", "145,000 million",
+    ):  # fmt: skip
+        assert unsupported_numbers(ok, [], facts) == set(), ok
+    for bad in ("$145 million", "$145", "145%", "$145 trillion", "$125-145 million"):
+        assert unsupported_numbers(bad, [], facts), bad
+    quote = "legal charges of $2.4 billion and a tax rate of 15-17%"
+    assert unsupported_numbers("$2.4 billion of charges, 15% to 17%", [quote], []) == set()
+    assert unsupported_numbers("$2.4 million of charges", [quote], []) == {D("2.4")}
+    assert unsupported_numbers("$17 of charges", [quote], []) == {D("17")}
+
+
+def test_owner_value_check_reads_the_scale():
+    assert states_value("bookings of $5 billion", D("5000000000"))
+    assert not states_value("bookings of $5 million", D("5000000000"))
+    assert states_value("Revenue | 5,000", D("5000000000"))  # a table in millions
+
+
+def test_claim_direction_must_match_the_change():
+    old, new = (D("115e9"), D("135e9")), (D("125e9"), D("145e9"))
+    for bad in (
+        "Meta lowered its 2026 capital expenditures outlook on component pricing.",
+        "The guidance was reduced because of data center costs.",
+        "The range moved from $125-145 billion to $115-135 billion.",
+    ):
+        assert wrong_direction(bad, "raised", old, new), bad
+    for ok in (
+        "Raised outlook: higher component pricing, partly offset by reduced legal charges.",
+        "The guidance reflects lowered energy costs and more data center capacity.",
+        "The range moved from $115-135 billion to $125-145 billion.",
+        "Higher expected component pricing.",
+    ):
+        assert not wrong_direction(ok, "raised", old, new), ok
+    assert wrong_direction("The company raised its full-year guidance.", "lowered low end")
+    assert not wrong_direction("The company raised the low end of its range.", "narrowed")
 
 
 # --- changes (code) ------------------------------------------------------------
@@ -176,6 +222,8 @@ def test_identical_request_is_served_from_storage(meta, clock):
             "quote not found",
         ),
         ({"summary": "Component pricing adds about $7 billion."}, "numbers not in quotes"),
+        ({"summary": "The high end is now $145 million."}, "numbers not in quotes"),
+        ({"summary": "The company lowered its outlook."}, "direction differs"),
         ({"quotes": []}, "reason stated without a quote"),
         ({"change_id": "C9"}, "unknown change id"),
     ],

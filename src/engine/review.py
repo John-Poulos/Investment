@@ -34,7 +34,7 @@ from engine.guidance.calls import anchor_of, management_turns
 from engine.guidance.ledger import TAX_RATE_SANE, Release, _insert, conflict_key
 from engine.guidance.parse import METRICS, parse_call, parse_release
 from engine.guidance.sources import default_grade, origin_of
-from engine.llm.verify import numbers, scaled_forms
+from engine.llm.verify import states_value
 from engine.moat import verdict as m06_verdict
 from engine.sec.client import iso
 from engine.sec.identity import APPROVAL_STATE
@@ -580,11 +580,10 @@ def store_owner_row(
         "SELECT filed FROM guidance_scan WHERE accession = ? AND filename = ?",
         (accession, filename),
     ).fetchone()
-    in_quote = numbers(quote)
     warnings = [
         f"{v.normalize():f} does not appear in the sentence (in raw, millions or billions form)"
         for v in sorted({low, high})
-        if not (scaled_forms([v]) & in_quote)
+        if not states_value(quote, v)
     ]
     flag = reason = None
     lo, hi = TAX_RATE_SANE
