@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from engine import m01_rules
-from engine.financials import shares, status, step
+from engine.financials import distress, shares, status, step
 from engine.refresh import IndexEntry, facts_due
 from engine.sec import cover
 from engine.sec.asof import facts_as_of, is_foreign_filer
@@ -27,6 +27,7 @@ from engine.sec.xbrl_facts import (
     get_series,
     rebuild_series,
     store_concept,
+    store_facts,
     sync_facts,
 )
 from engine.signals import Source, write_signal
@@ -339,6 +340,29 @@ def test_not_a_cover_falls_back_to_basic_weighted_average(dbs, clock):
     row = shares.share_rows(engine, GOOG_INC)[0]
     assert row.values[0].value == 316_000_000
     assert row.values[0].note.startswith("basic weighted average (no cover count)")
+
+
+@pytest.mark.parametrize(("filed", "want"), [("2024-08-20", 25_000), ("2024-08-01", 250_000)])
+def test_a_count_filed_after_the_split_is_not_split_again(dbs, filed, want):
+    """AUD-37: the split (2024-08-08 ×10) falls between the period end and the filing."""
+    engine, _ = dbs
+    cik = "0000099999"
+    for tag, start in (("WeightedAverageNumberOfSharesOutstandingBasic", "2024-04-01"),
+                       ("CommonStockSharesOutstanding", None)):  # fmt: skip
+        row = {"end": "2024-06-30", "val": 25_000, "accn": "0000099999-24-000001",
+               "form": "10-Q", "filed": filed} | ({"start": start} if start else {})  # fmt: skip
+        engine.execute("BEGIN")
+        store_facts(engine, cik, {"facts": {"us-gaap": {tag: {"units": {"shares": [row]}}}}})
+        engine.execute("COMMIT")
+    rebuild_series(engine, cik)
+    engine.execute("INSERT INTO price_fetch (symbol, cik) VALUES ('ZZZ', ?)", (cik,))
+    engine.execute("INSERT INTO price_bar (symbol, date, close, split_factor, source, fetched_at) "
+                   "VALUES ('ZZZ', '2024-08-08', 100, 10, 'tiingo', 'x')")  # fmt: skip
+    for concept in ("shares_basic_wavg", "shares_period_end"):
+        assert shares.series_values(engine, cik, concept)[0].value == want
+    assert shares.basic_fallback(engine, cik, "2024-06-30").value == want
+    n, label, *_ = distress.share_fallback(engine, cik, "2024-09-30")
+    assert n == want and ("split-adjusted" in label) == (want == 250_000)
 
 
 def test_implied_float_is_float_over_close(dbs):
