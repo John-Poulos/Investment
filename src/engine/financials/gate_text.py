@@ -225,7 +225,8 @@ NOT_WAIVED = re.compile(r"\b(?:not|no|never|without)\s+(?:\w+\s+){0,2}(?:been\s+
 # A waiver obtained or granted, or a breach cured, in the text around an asserted breach; the
 # words before it in its clause must not make it a request, a plan or a condition (AUD-15)
 SETTLED = re.compile(
-    r"\b(?:obtain(?:ed|ing)|receiv(?:ed|ing)|secured|granted|executed|entered into|provided)\s+"
+    r"\b(?:obtain(?:ed|ing)|receiv(?:ed|ing)|secured|granted|executed|entered into|provided|"
+    r"issued|signed|agreed to|gave|delivered|approved)\s+"
     r"(?:[\w’'-]+\s+){0,5}waivers?\b|\bwaivers?\b[^.;]{0,40}\b(?:obtained|received|granted|"
     r"provided)\b|\bwaived\b|\bagreed to waive\b|\bcured\b|\bregained compliance\b|"
     r"\bremedied\b",
@@ -337,7 +338,11 @@ _REASON = re.compile(
     re.I,
 )
 _NEXT_CLAUSE = re.compile(rf"[;:]|,?\s+(?:and|but|so)\s+(?={_SUBJECT})", re.I)
-_CONDITION = re.compile(r"\b(?:if|unless|in the event|should|whether)\b", re.I)
+_CONDITION = re.compile(
+    r"\b(?:if|unless|in the event|should|whether|risks? that|possib(?:le|ility) that|"
+    r"no assurance|cannot assure)\b",
+    re.I,
+)
 
 
 def _hypo_doubt(sent: str, m: re.Match, n: int = 140) -> bool:

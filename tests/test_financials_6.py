@@ -581,11 +581,26 @@ def test_estimate_amounts_are_not_booked_to_an_as_of_year(sent, year):
         ("The change in estimate increased net income by $50 million.", 1, "after_tax"),
         ("The change in estimate decreased net income (loss) by $50 million.", -1, "after_tax"),
         ("The change in estimate reduced depreciation expense by $50 million.", 1, "expense"),
+        ("The change increased income/loss from operations by $50 million.", 1, "pre_tax"),
     ],
 )  # fmt: skip
 def test_estimate_direction_against_a_loss_is_the_income_effect(sent, sign, basis):
     c = estimates.pick(estimates.candidates(sent, M))
     assert (c.amount, c.basis) == (sign * 50 * M, basis)
+
+
+@pytest.mark.parametrize(
+    ("row", "amount"),
+    [
+        ("Increase in net loss $50 $40", -50),
+        ("Decrease in net loss $50 $40", 50),
+        ("Increase (decrease) in net loss ($50) $40", 50),
+        ("Increase to income/loss from operations $50 $40", 50),
+        ("Decrease/increase to Earnings/(loss) from operations ($50) ($40)", -50),
+    ],
+)
+def test_estimate_table_rows_against_a_loss(row, amount):
+    assert estimates.table_candidate(row, M, "FY2025").amount == amount * M
 
 
 # --- Cash conversion over complete years only (AUD-12, D-M04-113) --------------------------

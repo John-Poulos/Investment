@@ -127,9 +127,10 @@ TRAIL = re.compile(
 )
 # An amount that raises a loss lowers income (D-M04-114). Only words of size turn around
 # ("increased net loss"); words of effect ("a favorable effect on net loss") already say it.
+# "income/loss from operations" and "net income or net loss" are income lines, not losses.
 LOSS = re.compile(
-    r"\b(?:net|operating|pre-?tax) loss(?:es)?\b(?:\s+attributable to)?|"
-    r"\bloss(?:es)? (?:from operations|before (?:income )?taxes)",
+    r"(?<!/)(?<!\bor )\b(?:net|operating|pre-?tax) loss(?:es)?\b(?:\s+attributable to)?|"
+    r"(?<!/)(?<!\bor )\bloss(?:es)? (?:from operations|before (?:income )?taxes)",
     re.I,
 )
 SIZE_WORD = re.compile(r"increas|higher|rais|add|decreas|reduc|lower|declin", re.I)
@@ -139,6 +140,7 @@ AS_OF = re.compile(
     r"(?:\d{1,2}, )?(?:19|20)\d{2}\b",
     re.I,
 )
+DECREASE_ROW = re.compile(r"\W*(?:decrease|reduction)\b(?!\s*[/(])", re.I)
 TRAIL_UP = ("increase", "benefit", "improvement")
 YEAR = re.compile(r"\b(?:fiscal (?:year )?)?((?:19|20)\d{2})\b")
 PER_SHARE = re.compile(r"^\s*(?:per|a)\s+(?:basic|diluted|share)", re.I)
@@ -304,7 +306,9 @@ def table_candidate(row: str, scale: float, label: str | None) -> Candidate | No
     if basis is None:
         return None
     value = -first.value if "(" in first.raw else first.value
-    if basis == "expense" or LOSS.search(head):
+    if LOSS.search(head):  # "Decrease in net loss 5.0" is a gain, "Increase in net loss 5.0" not
+        value = value if DECREASE_ROW.match(head) else -value
+    elif basis == "expense":
         value = -value
     year = label[2:] if label and label.startswith("FY") else None
     return Candidate(value, basis, first.raw, year)

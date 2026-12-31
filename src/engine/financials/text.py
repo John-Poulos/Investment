@@ -101,7 +101,8 @@ _MONTH_BEFORE = "".join(
     for w in (
         "in", "since", "by", "late", "early", "until", "till", "through", "during", "from",
         "before", "after", "of", "to", "last", "this", "next", "the", "our", "its", "a",
-        r"April", r"April\sand", r"April\sor", r"April,",
+        "for", "on", "ended", "ending", "fiscal", "March and", "March to", "March through",
+        r"April", r"April\sand", r"April\sor", r"April,", r"April,\sand", r"April,\sor",
     )
 ) + r"(?<!\bmid-)"  # fmt: skip
 _MAY = rf"(?:(?-i:may)|(?-i:MAY){_MONTH_AFTER}|{_MONTH_BEFORE}(?-i:May){_MONTH_AFTER})"
