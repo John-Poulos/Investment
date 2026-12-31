@@ -208,6 +208,10 @@ def _bookings(engine, r: NameResult, s: demand.Series, day: str, tail: str) -> O
                    info=info)  # fmt: skip
     last = rp.rows[-1]
     srcs = [Source(last.accession, last.filed, "A", "RPO")] if last.accession else []
+    if rp.stale:
+        return Out("bookings_cover", _as_of(srcs, day), f"RPO {demand._m(last.value)} at "
+                   f"{last.end} (not current); {dep}; {cust}; {tail}", missing=rp.stale,
+                   sources=srcs, info=info)  # fmt: skip
     if last.revenue_ref[0]:
         srcs.append(Source(last.revenue_ref[0], last.revenue_ref[1], "A", "TTM revenue"))
     if last.cover is None:

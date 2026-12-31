@@ -209,6 +209,27 @@ def test_intc_reads_weak_only_through_the_guard(dbs):
     assert verdict_mod.propose(q).verdict == "NONE"
 
 
+def test_aud50_the_last_three_years_are_calendar_years(dbs):
+    engine, _ = dbs
+    # FY2021–24 are not stored: "the last 3" were FY2019, FY2020 and FY2025 → through_cycle
+    roics = [5.0, 5.0, 5.0, *[20.0] * 7, 5.0, 5.0, 5.0, 5.0, -1.0]  # FY2011–FY2025
+    synth(engine, INTC, "INTC", roics, start=2010)
+    gap = tuple(f"{y}-12-31" for y in range(2021, 2025))
+    engine.execute(f"DELETE FROM fact WHERE period_end IN {gap}")
+    q = q_of(engine, INTC, "INTC")
+    assert [y.label for y in q.years][-3:] == ["FY2019", "FY2020", "FY2025"]
+    assert q.state == "short_history" and q.reading.recent_n <= 1
+    assert "a recent decline cannot be ruled out (D-M06-16)" in q.method()
+    # five of the last ten years above, the median above, one or no recent year computable
+    vals = [0.2] * 5 + [0.05] * 2 + [0.2]
+    assert quant_mod.classify(vals, 0.08, P).state == "through_cycle"
+    r = quant_mod.classify(vals, 0.08, P, [0.2])
+    assert (r.state, r.recent_above, r.recent_n) == ("short_history", 1, 1)
+    assert quant_mod.classify(vals, 0.08, P, [0.05, 0.2]).state == "through_cycle"
+    assert quant_mod.classify(vals, 0.08, P, [0.05, 0.05]).state == "weak"
+    assert quant_mod.classify([0.2] * 7, 0.08, P, []).state == "persistent"  # needs no guard
+
+
 def test_mu_gm_trough_and_peak_shown_never_the_latest_year_alone(dbs):
     """MU FY2023 GM −9.1% (GP −1.416 ÷ rev 15.540, M04 fixture); FY2026 80.7% (GP 107.504 ÷
     rev 133.188 $B, 10-K 0000723125-26-000023, S300). No operating income in the fixture →
@@ -605,7 +626,7 @@ def test_script_quant_on_an_injected_db(dbs, tmp_path):
     )
     log.close()
     text = (tmp_path / "logs" / "m.txt").read_text(encoding="utf-8")
-    assert "INTC: quant weak 60% (6/10 > 8%" in text and "last 3 above 0" in text
+    assert "INTC: quant weak 60% (6/10 > 8%" in text and "last 3 FY: 0 above of 3" in text
     assert "FY2018: ROIC 19.8%, GM 61.7%" in text
     assert "=== Summary" in text and "SEC requests: 0" in text and "signal +18" in text
     assert "m06_verdict items open: 2" in text

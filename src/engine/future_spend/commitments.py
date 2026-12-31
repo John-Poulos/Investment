@@ -53,7 +53,7 @@ from engine.sec.asof import facts_as_of
 from engine.sec.identity import normalize_cik
 from engine.sec.xbrl_facts import get_series
 
-FINDER_VERSION = "commit-3"  # real-excerpt fixes (D-M05-27)
+FINDER_VERSION = "commit-4"  # part-of, credit, funding, customer amounts (D-M05-28)
 STATE_KEY = "m05_commit:{cik}"
 LABEL = "hypothesis, not backtested"
 COVER_STEP = 0.10  # † ±10% YoY sets RISING / FALLING (as bookings_cover)
@@ -179,6 +179,33 @@ REASON_FROM = "earlier amount in a from–to sentence"
 REASON_NOT_PURCHASE = ("not a purchase obligation (aircraft trade-in, contingent repurchase "
                        "commitment or letter of credit)")  # fmt: skip
 REASON_PREPAID = "a prepayment (an asset), not an outstanding commitment"
+# D-M05-28 (audit fix AUD-17): amounts that are not the filer's own purchase commitment.
+# "$811.0 billion, of which $200.7 …"; not "…, some of which are X, and commitments of $3 …"
+_PART_OF = re.compile(r"\bof which\b(?:(?!\band\b)[^$;]){0,60}$", re.I)
+_PART_AFTER = re.compile(r"^\s*of which\b", re.I)  # "…, $200.7 billion of which was short-term"
+_PURCHASE = re.compile(
+    r"\b(?:purchase|supply|capacity|inventory) (?:and other )?(?:obligation|commitment)s?\b", re.I
+)
+_CREDIT = re.compile(
+    r"\bcredit (?:agreement|facilit|commitment)|\brevolving\b|\brevolver\b|\bterm loans?\b|"
+    r"\blines? of credit\b|\bbridge (?:loan|facilit)|\blenders?\b|\bborrowing capacity\b",
+    re.I,
+)
+_FUNDING = re.compile(
+    r"\bfunding commitments?\b|\bcommitments? to fund\b|\bcommitted (?:to fund|funding)\b", re.I
+)
+_CUSTOMER = re.compile(
+    r"\bcommercial arrangements?\b|\bstrategic (?:collaboration|partnership)\b|"
+    r"\bcustomer commitments?\b|\bcommitments? (?:from|by) (?:our |its |the )?customers?\b|"
+    r"\bperformance obligations?\b|\bbacklog\b",
+    re.I,
+)
+_LEASE_AMOUNT = re.compile(r"\bleases? (?:agreement|obligation|commitment|payment)s?\b", re.I)
+REASON_PART = "a part of the total stated before it (of which), not another commitment"
+REASON_CREDIT = "a credit facility or loan commitment (borrowing), not a purchase commitment"
+REASON_FUNDING = "a commitment to fund an investment or project, not a purchase commitment"
+REASON_CUSTOMER = "a customer arrangement (others buying from the company), not its commitment"
+REASON_LEASE = "a lease amount, not a purchase commitment"
 _FOR_LEAD = re.compile(
     r"^\s*(?:,\s*)?(?:of|for|in|related to|relating to|to purchase|to acquire|"
     r"primarily (?:for|related to))\b",
@@ -191,13 +218,17 @@ _CATEGORIES = (
     ("customer_deposit", DEPOSIT),
     ("cloud", re.compile(r"\bcloud\b", re.I)),
     ("investment", re.compile(r"\binvest(?:ment|ing)?s?\b", re.I)),
-    ("other", re.compile(r"non-inventory|\bother\b", re.I)),
+    # "purchase commitments and other contractual obligations" is the whole total (D-M05-28)
+    ("other", re.compile(
+        r"non-inventory|(?<!commitments and )(?<!obligations and )\bother\b", re.I)),
     ("ppe", re.compile(
         r"property,? plant|capital expenditure|\bconstruction\b|\baircraft\b|\bequipment\b|"
         r"\bfacilit(?:y|ies)\b|data cent(?:er|re)s?|\bbuildings?\b|capital projects?|"
         r"\bfleet\b|\bvessels?\b|\brail ?cars?\b|\bfabs?\b", re.I)),
     ("supply_capacity", re.compile(
-        r"\binventory\b|\bsupply\b|\bcapacity\b|\bwafers?\b|\bcomponents?\b|\bmaterials?\b|"
+        r"\binventory\b|\bsupply\b|\bcapacity\b|\bwafers?\b|\bcomponents?\b|"
+        # "material purchase commitments" = significant ones, not raw materials (D-M05-28)
+        r"\bmaterials?\b(?! (?:purchase|contractual|cash|commitment|obligation))|"
         r"\bmanufactur\w*|\bmerchandise\b|\bgoods\b|\bfuel\b", re.I)),
 )  # fmt: skip
 
@@ -288,6 +319,37 @@ def classify(window: str) -> str | None:
     return None
 
 
+def paren_date(text: str, n, s: int, e: int, pe: date | None = None) -> date | None:
+    """The date stated with an amount inside its own parenthesis: "$12.8 billion as of
+    December 27, 2025 ($20.0 billion as of December 28, 2024)" (audit fix AUD-51). A date
+    after the report's period end is a due date ("($5.0 billion through December 31, 2028)"),
+    not the date of a balance."""
+    a = text.rfind("(", s, n.end)
+    if a < 0 or ")" in text[a : n.end]:
+        return None
+    z = text.find(")", n.end, e)
+    z = e if z < 0 else z
+    m = _DATE.search(text, n.end, z) or _DATE.search(text, a, n.start)
+    d = _as_date(m) if m else None
+    return None if d is not None and pe is not None and (d - pe).days > 5 else d
+
+
+def _not_own(sent: str, before: str) -> str | None:
+    """Why an amount is not the filer's purchase commitment: credit, funding or a customer
+    arrangement. A sentence that also names purchase obligations is read per amount, on the
+    words after the last purchase wording before it ("in addition to our credit facility, we
+    had purchase commitments of $5 billion" is the filer's own)."""
+    where = sent
+    if _PURCHASE.search(sent):
+        own = [m.end() for m in _PURCHASE.finditer(before)]
+        where = before[own[-1] :] if own else before
+    for rx, why in ((_CREDIT, REASON_CREDIT), (_FUNDING, REASON_FUNDING),
+                    (_CUSTOMER, REASON_CUSTOMER)):  # fmt: skip
+        if rx.search(where):
+            return why
+    return None
+
+
 def cancellable(text: str, s: int, e: int) -> str:
     """'' or where the cancellable wording is ("in the sentence", "in the next sentence");
     "non-cancelable", "not cancellable" and "uncancelled" never count."""
@@ -352,6 +414,8 @@ def _category(text: str, sent: str, s: int, amounts: list, i: int) -> str | None
     if cat is None:
         tail = re.split(r",\s+(?:and\s+)?|;\s+", before)[-1] if i else before
         cat = classify(tail) or classify(before)
+        if cat == "customer_deposit" and i and _FOR_LEAD.search(before) and _FOR_LEAD.search(after):
+            return None  # the deposit words describe the amount before (INTC's $6.8 billion)
     return cat
 
 
@@ -426,12 +490,18 @@ def _sentence(text, s, e, scale, pe: date | None, out: TextScan, dup, read=None)
         and (_RESPECTIVELY.search(sent) or dates[-1][0] < amounts[0].start - s)
     ):
         paired = [d for _, d in dates]
+    part = False
     flow = _FLOW_WORDS.search(sent)
     period = _FLOW_PERIOD.search(sent)
     for i, n in enumerate(amounts):
         lo = amounts[i - 1].end if i else s
         hi = amounts[i + 1].start if i + 1 < len(amounts) else e
         before, after = text[lo : n.start], text[n.end : hi]
+        part = bool(i) and bool(
+            _PART_OF.search(before)
+            or _PART_AFTER.search(after)
+            or (part and _LIST_GAP.match(before))
+        )
         if _CHANGE_BEFORE.search(before[-40:]):
             out.set_aside.append(SetAside(s, "a change, not a balance", short, n.raw))
             continue
@@ -452,18 +522,29 @@ def _sentence(text, s, e, scale, pe: date | None, out: TextScan, dup, read=None)
         if _PREPAID.search(sent) and not DEPOSIT.search(sent):
             out.set_aside.append(SetAside(s, REASON_PREPAID, short, n.raw))
             continue
+        if part:
+            out.set_aside.append(SetAside(s, REASON_PART, short, n.raw))
+            continue
+        if cats[i] != "customer_deposit" and (why := _not_own(sent, before)):
+            out.set_aside.append(SetAside(s, why, short, n.raw))
+            continue
         if i in from_to:
             out.set_aside.append(SetAside(s, REASON_FROM, short, n.raw))
             continue
         cat = "lease_not_commenced" if lease else cats[i]
         if cat is None and TRIGGER.search(sent):
             cat = "purchase_total"
+        if cat == "purchase_total" and _LEASE_AMOUNT.search(sent) and not _PURCHASE.search(sent):
+            out.set_aside.append(SetAside(s, REASON_LEASE, short, n.raw))
+            continue
         if cat is None:
             out.set_aside.append(SetAside(s, "no commitment category tied to the amount", short,
                                           n.raw))  # fmt: skip
             continue
         own = _AS_OF_DATE.search(before) or _AS_OF_DATE.search(after)
-        d = paired[i] if paired else (_as_date(own) if own else sdate)
+        d = paired[i] if paired else paren_date(text, n, s, e, pe)
+        if d is None:
+            d = _as_date(own) if own else sdate
         after_period = after_words or event is not None
         stated = event.isoformat() if event is not None else None
         if pe is not None and d is not None and not after_period:

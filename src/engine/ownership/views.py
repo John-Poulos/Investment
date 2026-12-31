@@ -29,7 +29,7 @@ class CardView:
     accession: str
     filed: str
     doc_type: str
-    kind: str  # buy | sale | issuer
+    kind: str  # buy | sale | issuer | unscored
     owner: str
     role: str
     class_text: str  # class this year with years used
@@ -80,10 +80,15 @@ def _card_views(c: Card, market: Market) -> list[CardView]:
         )
     if any(r.restates for r in c.rows):
         how = ("owner, date, shares; where the shares differ, owner, date and code — the only "
-               "candidate (D-M07-15)" if any(r.match == "code" for r in c.rows)
+               "candidate (D-M07-15) or equal counts paired in order (D-M07-24)"
+               if any(r.match == "code" for r in c.rows)
                else "owner, date, shares")  # fmt: skip
         notes.append(f"Form 4/A: replaces the original's rows ({how}); counts on the original's "
                      "filing day")  # fmt: skip
+    for r in c.same_trades:
+        k = r.same_as
+        notes.append(f"same trade as {k.owner_name or k.owner_cik} ({k.accession}), "
+                     f"{shares_txt(r.shares)} sh: counted once in totals (D-M07-23)")  # fmt: skip
     others = [f"{r.code} {shares_txt(r.shares)} sh × {r.price if r.price is not None else 'n/a'}"
               f" = {money(r.usd)} (not in total)" for r in c.others]  # fmt: skip
     if c.buys:
@@ -130,6 +135,20 @@ def _card_views(c: Card, market: Market) -> list[CardView]:
             float_=_m(c.float_, c.scaled(sh, market), 4),
             adv=_m(c.adv, sh, 2),
             not_in_total=others, warning=c.warning(), notes=list(notes),
+        ))  # fmt: skip
+    for r in c.unscored:  # preferred, notes, ... or a title that cannot be read (D-M07-22)
+        known = r.kind == "other_security"
+        out.append(CardView(
+            **common, kind="unscored",
+            class_text="other security" if known else "security unclassified",
+            class_reason=f"“{r.title or 'no title'}” is "
+            + ("not common equity" if known else "not recognised as common equity")
+            + ": shown, not scored, not in net flow (D-M07-22)",
+            plan="—", plan_basis=r.plan_basis or "not disclosed", usd=money(r.usd),
+            shares=shares_txt(r.shares),
+            avg_price=f"{r.price:,.2f}" if r.price is not None else "n/a",
+            stake="—", stake_note=c.stake_note, cover="—", float_="—", adv="—",
+            notes=[f"code {r.code}: {r.title or 'no title'}", *notes],
         ))  # fmt: skip
     return out
 
@@ -190,6 +209,8 @@ def company_view(engine: sqlite3.Connection, cik: str, today: date) -> InsiderVi
             "accession": r.accession, "replaced_by": r.replaced_by,
             "class": ("purchase_from_issuer" if kind == "issuer_buy"
                       else (v.cls if v else "unclassified") if kind in ("buy", "sale")
+                      else "other security, not scored" if kind == "other_security"
+                      else "security unclassified, not scored" if kind == "unclassified_security"
                       else "not in total"),
             "plan": r.plan or ("—" if kind != "sale" else ""),
             "plan_basis": r.plan_basis or "not disclosed",

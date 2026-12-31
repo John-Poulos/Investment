@@ -229,9 +229,9 @@ def test_a_6k_release_sets_news_move_and_others_stay_listed(dbs):
     engine, corpus = dbs
     closes = [100.0] * 30 + tt.rev_closes()
     tt.put_weeks(engine, "GFS", closes, cik=GFS)
-    six_k(engine, "0001709048-26-000040", "2026-09-29", "2026-09-29T07:00:00.000Z")
+    six_k(engine, "0001709048-26-000040", "2026-09-29", "2026-09-29T11:00:00.000Z")
     doc(corpus, "0001709048-26-000040", "gfs-ex991.htm", RELEASE)
-    six_k(engine, "0001709048-26-000041", "2026-10-01", "2026-10-01T07:00:00.000Z")
+    six_k(engine, "0001709048-26-000041", "2026-10-01", "2026-10-01T11:00:00.000Z")
     doc(corpus, "0001709048-26-000041", "ex991.htm", "GlobalFoundries appoints a director")
     six_k(engine, "0001709048-26-000042", "2026-10-02")  # no exhibit stored
     # without corpus.db (Part 1 behaviour): every 6-K listed, no news move
@@ -259,7 +259,7 @@ def test_script_lists_6k_news_and_listed_6ks(dbs, tmp_path):
     engine, corpus = dbs
     rt = tt.load_script("run_technicals")
     tt.put_weeks(engine, "GFS", [100.0] * 30 + tt.rev_closes(), cik=GFS)
-    six_k(engine, "0001709048-26-000040", "2026-09-29", "2026-09-29T07:00:00.000Z")
+    six_k(engine, "0001709048-26-000040", "2026-09-29", "2026-09-29T11:00:00.000Z")
     doc(corpus, "0001709048-26-000040", "gfs-ex991.htm", RELEASE)
     six_k(engine, "0001709048-26-000041", "2026-10-01")
     log = rt.Log(tmp_path / "logs" / "t.txt")
@@ -365,7 +365,7 @@ def test_technicals_tab_renders_signals_history_r17_and_6k_news(tmp_path, monkey
         tt.m04(engine, MSTR, "pass", cvd="CYCLICAL_TROUGH")
         tt.put_weeks(engine, "SPCX", tt.uptrend(18), cik=SPCX)
         tt.put_weeks(engine, "GFS", [100.0] * 30 + tt.rev_closes(), cik=GFS)
-        six_k(engine, "0001709048-26-000040", "2026-09-29", "2026-09-29T07:00:00.000Z")
+        six_k(engine, "0001709048-26-000040", "2026-09-29", "2026-09-29T11:00:00.000Z")
         doc(corpus, "0001709048-26-000040", "gfs-ex991.htm", RELEASE)
         tt.put_weeks(engine, "SPY", tt.uptrend(60, start=500, g=1.003))
         step.technicals_pass(engine, {"MSTR": MSTR}, tt.NOW, params=tt.P, mf=tt.NO_MODELS)
