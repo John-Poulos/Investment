@@ -419,3 +419,102 @@ def test_capitalised_scale_word_in_headline():
     got, r = items(text)
     assert got == {("revenue", "unspecified", "FY2026"): (40 * M, 40 * M)}
     assert r.unparsed == []
+
+
+# --- audit fixes AUD-21, AUD-24, AUD-32 (D-M02-66) --------------------------------
+
+
+def one(text: str):
+    """(period, low, high, prior) of the single item in billions, plus the review reasons."""
+    r = parse_release(text + "\n")
+    (i,) = r.items
+    prior = (i.prior.low / B, i.prior.high / B) if i.prior else None
+    return (i.period, i.value.low / B, i.value.high / B, prior), [u.reason for u in r.unparsed]
+
+
+def test_prior_year_actual_is_not_prior_guidance():
+    head = "We expect 2026 capital expenditures of approximately $65 billion, "
+    for tail in (
+        "up from $52 billion in 2025.",
+        "up from 2025 spending of $52 billion.",
+        "up from last year's $52 billion.",
+        "up from $52 billion for the full year 2025, as demand grows.",
+    ):
+        assert one(head + tail) == (("FY2026", 65, 65, None), []), tail
+    for tail in (
+        "up from $60 billion.",
+        "up from our prior outlook of $60 billion.",
+        "up from the $60 billion outlook we gave in 2025.",
+        "up from $60 billion for 2026.",
+    ):
+        assert one(head + tail) == (("FY2026", 65, 65, (60, 60)), []), tail
+    q = "We expect third quarter 2026 revenue of $20 billion, up from $18 billion in the second quarter."
+    assert one(q) == (("FY2026 Q3", 20, 20, None), [])
+
+
+def test_from_a_to_b_takes_the_new_value():
+    old_new = ("FY2026", 66, 72, (64, 72))
+    for text in (
+        "We are raising our 2026 capital expenditures outlook from $64-72 billion to $66-72 billion.",
+        "We now expect our 2026 capital expenditures to move from a range of $64-72 billion to $66-72 billion.",
+        "We are updating our outlook for 2026 capital expenditures range from $64–72 billion to $66–72 billion.",
+    ):
+        assert one(text) == (old_new, []), text
+    lowered = (
+        "We are lowering our 2026 capital expenditures guidance from $72 billion to $64 billion."
+    )
+    assert one(lowered) == (("FY2026", 64, 64, (72, 72)), [])
+    growth = "We expect capital expenditures to increase from $60 billion in 2025 to $65 billion in 2026."
+    assert one(growth) == (("FY2026", 65, 65, None), [])
+
+
+def test_plain_ranges_with_from_stay_ranges():
+    for text in (
+        "We expect 2026 revenue to range from $64 billion to $72 billion.",
+        "We expect 2026 revenue in the range from $64 billion to $72 billion.",
+        "We expect 2026 revenue of $64 billion to $72 billion.",
+    ):
+        assert one(text) == (("FY2026", 64, 72, None), []), text
+
+
+def test_ambiguous_from_to_and_second_period_go_to_review():
+    r = parse_release(
+        "We are raising our 2026 revenue guidance range from $64 billion to $72 billion.\n"
+    )
+    assert r.items == [] and [u.reason for u in r.unparsed] == [
+        "from-to wording: one range or a change"]  # fmt: skip
+    two = "We expect capital expenditures of $27 billion in 2026 and $35 billion in 2027."
+    assert one(two) == (("FY2026", 27, 27, None), ["a second amount, for FY2027, not stored"])
+    past = (
+        "We expect capital expenditures of $27 billion in 2026, compared with $20 billion in 2025."
+    )
+    assert one(past) == (("FY2026", 27, 27, None), [])
+    no_metric = parse_release("We are raising our outlook from $64-72 billion to $66-72 billion.\n")
+    assert [u.reason for u in no_metric.unparsed] == ["no metric/value pair"]
+
+
+def test_a_dated_mention_of_old_guidance_is_not_a_candidate():
+    r = parse_release("Revenue of $5.2 billion exceeded our guidance from May of $5.0 billion.\n")
+    assert (r.items, r.unparsed, r.candidates) == ([], [], 0)
+
+
+def test_negative_ranges():
+    D = Decimal
+    for text, unit, low, high in (
+        ("between ($0.14) and ($0.10)", "USD", "-0.14", "-0.10"),
+        ("$(0.14) to $(0.10)", "USD", "-0.14", "-0.10"),
+        ("$(0.10) - $(0.14)", "USD", "-0.14", "-0.10"),
+        ("-$0.14 to -$0.10", "USD", "-0.14", "-0.10"),
+        ("$(0.05) to $0.02", "USD", "-0.05", "0.02"),
+        ("(4.5)% to (3.5)%", "%", "-4.5", "-3.5"),
+        ("between -4% and -2%", "%", "-4", "-2"),
+        ("$0.10 - $0.14", "USD", "0.10", "0.14"),
+        ("15-17%", "%", "15", "17"),
+    ):
+        (v,) = find_values(text)
+        assert (v.kind, v.unit, v.low, v.high) == ("range", unit, D(low), D(high)), text
+    assert [v.low for v in find_values("Revenue (1) to $5 billion")] == [5 * B]  # a footnote mark
+    (v,) = find_values("between $(2.5) billion and $(1.5) billion")
+    assert (v.low, v.high, v.scaled) == (D("-2.5") * B, D("-1.5") * B, True)
+    got, _ = items("We expect fourth quarter 2026 GAAP EPS to be between ($0.14) and ($0.10).\n")
+    assert got == {("eps_diluted", "GAAP", "FY2026 Q4"): (D("-0.14"), D("-0.10"))}

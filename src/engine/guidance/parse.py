@@ -9,7 +9,12 @@ forecast, "outlook/guidance to/of/is/for") and a value. Metric mentions
 split a clause into segments; each segment's first value belongs to its metric.
 "GAAP and non-GAAP ... X and Y, respectively" gives two items; a value stated
 shortly after "from" ("narrowed from our prior outlook of $125-145 billion",
-"up from $43 million") is the prior guidance. A forward verb must precede each
+"up from $43 million") is the prior guidance, unless its words name another period
+("up from $52 billion in 2025" is a past actual) and do not call it an outlook, range or
+guidance (AUD-21). "Raising our outlook from A to B" and "range from $64-72 billion to
+$66-72 billion" give B, with A as the prior; from-to wording that could be one range or a
+change, and a second amount with its own later period ("$27 billion in 2026 and $35 billion
+in 2027"), go to review (AUD-32). A forward verb must precede each
 value, so reported results earlier in the same sentence are not taken; the
 period is the one stated nearest before the value. A value before its metric is
 taken only in spend phrasing ("invest about $200 billion in capital
@@ -55,7 +60,7 @@ import re
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
-PARSER_VERSION = "guidance-9"
+PARSER_VERSION = "guidance-10"
 
 # --- Metrics -----------------------------------------------------------------
 
@@ -141,6 +146,33 @@ _MONEY_NEG = re.compile(
     rf"(?P<sa>{_SCALE})?"
 )
 _PCT_NEG = re.compile(rf"\(\s?(?P<a>{_NUM})\s?\)\s?%")
+
+
+# ranges with a negative end: "between ($0.14) and ($0.10)", "$(0.05) to $0.02", "(4.5)% to
+# (3.5)%", "-4% to -2%" (AUD-24). x0/y0 = a plain end, the other groups are negative forms.
+def _money_end(p: str, plain: str) -> str:
+    return (
+        rf"(?:(?<![\w)])[-−]\$\s?(?P<{p}1>{_NUM})|\$\s?\(\s?(?P<{p}2>{_NUM})\s?\)"
+        rf"|\(\s?{plain}\s?(?P<{p}3>{_NUM})\s?\)|{plain}\s?(?P<{p}0>{_NUM}))"
+        rf"(?P<s{p}>{_SCALE})?"
+    )
+
+
+def _pct_end(p: str, sign: str) -> str:
+    return (
+        rf"(?:(?<![\w)%])[-−](?P<{p}1>{_NUM})\s?{sign}|\(\s?(?P<{p}2>{_NUM})\s?\)\s?{sign}"
+        rf"|\(\s?(?P<{p}3>{_NUM})\s?%\s?\)|(?<![\d.$])(?P<{p}0>{_NUM})\s?{sign})"
+    )
+
+
+_SIGNED_RANGES = tuple(
+    (unit, re.compile(rf"{lead}{a}{sep}{b}", re.IGNORECASE))
+    for unit, a, b in (
+        ("USD", _money_end("x", r"\$"), _money_end("y", r"\$?")),
+        ("%", _pct_end("x", "%"), _pct_end("y", "%")),
+    )
+    for lead, sep in ((r"between\s+", r"\s+and\s+"), ("", _DASH))
+)
 _COUNT = re.compile(
     rf"(?<![\d.,$])(?P<a>{_NUM})\s*(?P<sa>billion|million|thousand)\b", re.IGNORECASE
 )
@@ -212,6 +244,17 @@ def find_values(text: str) -> list[Value]:
         for m in rx.finditer(text):
             lo, hi = _num(m["a"]), _num(m["b"])
             found.append(Value("range", "%", lo, hi, None, None, None, True, m.start(), m.end()))
+    for unit, rx in _SIGNED_RANGES:
+        for m in rx.finditer(text):
+            if m["x0"] and m["y0"]:
+                continue  # no negative end: the plain ranges above
+            sb = _scale(m["sy"]) if unit == "USD" else None
+            sa = (_scale(m["sx"]) if unit == "USD" else None) or sb
+            a = _num(m["x0"] or m["x1"] or m["x2"] or m["x3"]) * (sa or 1)
+            b = _num(m["y0"] or m["y1"] or m["y2"] or m["y3"]) * (sb or sa or 1)
+            a, b = (a if m["x0"] else -a), (b if m["y0"] else -b)
+            found.append(Value("range", unit, min(a, b), max(a, b), None, None, None,
+                               unit == "%" or sa is not None, m.start(), m.end()))  # fmt: skip
     for m in _MONEY.finditer(text):
         sa = _scale(m["sa"])
         a = _num(m["a"]) * (sa or 1)
@@ -411,9 +454,16 @@ class ParseResult:
         self.skipped_spans.append(Unparsed(start, end, reason))
 
 
+# words between "from" and the earlier figure, or between "to" and the new one
+_LEAD_IN = (
+    r"(?:(?:approximately|about|roughly|around|nearly|a|an|the|our|its|prior|previous|earlier|"
+    r"original|initial|new|updated|revised|current|outlook|guidance|range|of|between)\s+)*"
+)
 _CUE = re.compile(
     r"\b(?:expect(?:s|ed|ing)?|anticipat(?:e|es|ed|ing)|forecast(?:s|ed|ing)?)\b"
     r"|\b(?:outlook|guidance)(?:\s+range)?\s+(?:to|of|is|for)\b"
+    # "raising our outlook from $64-72 billion to ..." (AUD-32), not "our guidance from May"
+    rf"|\b(?:outlook|guidance)(?:\s+range)?\s+from\s+{_LEAD_IN}(?=\(?\$?\s?\(?\d)(?!20\d\d\b)"
     # "we project CapEx of around $10 billion" (Micron), not the noun "projects"
     r"|\b(?:we|I)\s+project\b|\bproject(?:ed|ing)\b",
     re.IGNORECASE,
@@ -427,6 +477,24 @@ _CONTEXT = re.compile(r"\b(?:outlook|guidance|forecast\w*)\b", re.IGNORECASE)
 _ASSUMPTION = re.compile(r"\b(?:headwind|tailwind|impact|assum\w+)\b", re.IGNORECASE)
 _RESPECTIVELY = re.compile(r"\brespectively\b", re.IGNORECASE)
 _PRIOR = re.compile(r"\bfrom\b", re.IGNORECASE)
+_FROM_LEAD = re.compile(rf"\bfrom\s+{_LEAD_IN}$", re.IGNORECASE)
+_TO_LEAD = re.compile(rf"^(?P<mid>[^$;]{{0,60}}?)\s*,?\s*\bto\s+{_LEAD_IN}$", re.IGNORECASE)
+_CHANGE_VERB = re.compile(
+    r"\b(?:rais|increas|lift|boost|lower|reduc|decreas|cut|trim|updat|revis|mov|chang|adjust|"
+    r"narrow|widen|tighten|grow|ris|declin|improv)(?:e|es|ed|ing|s|t|ting)?\b",
+    re.IGNORECASE,
+)
+_RANGE_NOUN = re.compile(r"\brange\s*$", re.IGNORECASE)
+_RANGE_VERB = re.compile(  # "expected to range from", "ranging from", "in the range from"
+    r"(?:\b(?:to|will|should|could)\s+range|\branging|\b(?:in|within|to)\s+(?:a|the)\s+range)\s*$",
+    re.IGNORECASE,
+)
+_ENDS_OF_RANGE = re.compile(r"\b(?:low|lower|bottom|high|upper|top)[- ]?end\b", re.IGNORECASE)
+_OUTLOOK_NOUN = re.compile(
+    r"\b(?:outlook|guidance|guided?|range|forecast|expectations?|expected|estimates?|"
+    r"projections?|projected|targets?|previously)\b",
+    re.IGNORECASE,
+)
 _TRAILING_PM = re.compile(
     rf"^\W*(?:respectively\W*)?(?:±|\+/-|plus or minus)\s*(?:(?P<bp>{_NUM})\s*basis points"
     rf"|(?P<p>{_NUM})\s?%)",
@@ -447,6 +515,14 @@ _YEAR_AGO = re.compile(
     r"\W*(?:a year ago|last year|in the (?:prior|previous|year-ago)|year[- ]over[- ]year|"
     r"in (?:the )?(?:same|prior) (?:quarter|period)|last quarter)",
     re.IGNORECASE,
+)
+_EARLIER_WORDS = re.compile(
+    r"\b(?:a year (?:ago|earlier)|(?:last|prior|previous|year[- ]ago|this|preceding)[- ]"
+    r"(?:fiscal[- ])?(?:year|quarter|period)|year[- ]over[- ]year)\b",
+    re.IGNORECASE,
+)
+_QUARTER_WORD = re.compile(
+    r"\b(?:(?P<q>first|second|third|fourth)[- ]quarter|Q(?P<qn>[1-4]))\b", re.IGNORECASE
 )
 # words that may stand right before "revenue" when it means the company total
 _REVENUE_LEAD = frozenset((
@@ -595,6 +671,103 @@ def _spread_both(seg: str, values: list[Value]) -> list[Value]:
     return out
 
 
+def _past_actual(words: str, label: str, anchor: tuple[int, int] | None) -> bool:
+    """The words around a "from $X" name another period than the guided one and do not call
+    it an outlook, range or guidance: a reported actual, not the prior guidance (AUD-21)."""
+    if _OUTLOOK_NOUN.search(words):
+        return False
+    if _EARLIER_WORDS.search(words):
+        return True
+    own = label.replace("CY", "FY").removesuffix(" remaining")
+    if any(p.label.replace("CY", "FY") != own for p in find_periods(words, anchor=anchor)):
+        return True
+    m = _QUARTER_WORD.search(words)
+    q = (str(_ORD[m["q"].lower()]) if m["q"] else m["qn"]) if m else None
+    return q is not None and not own.endswith(f"Q{q}")
+
+
+@dataclass(frozen=True)
+class _Move:
+    """ "from A to B" (offsets in the clause)."""
+
+    new: Value
+    old: Value
+    start: int  # of "from"
+    prior: bool  # A was guidance, not an actual
+
+
+def _from_to(clause: str, fitted: list[Value]) -> _Move | str | None:
+    """The change stated by "from A to B", a reason for review when the wording could also be
+    one range ("raising our range from $64 billion to $72 billion"), or None."""
+    v = fitted[0]
+    lead = _FROM_LEAD.search(clause[: v.start])
+    if lead is None:
+        return None
+    before = clause[max(0, lead.start() - 80) : lead.start()]
+    changed = _CHANGE_VERB.search(before)
+    mid = ""
+    parts = re.split(r"\s+to\s+", clause[v.start : v.end], flags=re.IGNORECASE)
+    if v.kind == "range" and len(parts) == 2:  # "$60 billion to $65 billion", read as one range
+        if _RANGE_VERB.search(before) or not changed or min(v.low, v.high) < 0:
+            return None
+        if _RANGE_NOUN.search(before) and v.low < v.high:
+            return "from-to wording: one range or a change"
+        cut = v.end - len(parts[1])
+        old = replace(v, kind="point", high=v.low, point=v.low, end=v.start + len(parts[0]))
+        new = replace(v, kind="point", low=v.high, point=v.high, start=cut)
+    else:
+        if len(fitted) < 2:
+            return None
+        old, new = v, fitted[1]
+        between = _TO_LEAD.search(clause[old.end : new.start])
+        if between is None:
+            return None
+        mid = between["mid"]
+        both_points = old.low == old.high and new.low == new.high
+        if _ENDS_OF_RANGE.search(mid) or (both_points and not changed):
+            return "from-to wording: one range or a change"
+    words = before + clause[lead.start() : old.start] + mid
+    return _Move(new, old, lead.start(), bool(_OUTLOOK_NOUN.search(words)))
+
+
+# "$27 billion in 2026 and $35 billion in 2027": the period right after an amount
+_OWN_PERIOD = re.compile(r"\s*(?:in|for|during)\s+(?:the\s+)?(?:full[- ]year\s+)?", re.IGNORECASE)
+_NOT_A_LEVEL = re.compile(
+    r"\b(?:from|than|over|above|below|versus|vs|compared|against|by|including|of which)\b[^$]*$",
+    re.IGNORECASE,
+)
+
+
+def _period_after(clause: str, end: int, anchor: tuple[int, int] | None) -> Period | None:
+    m = _OWN_PERIOD.match(clause, end)
+    if m is None:
+        return None
+    rest = clause[m.end() : m.end() + 40]
+    ps = find_periods(rest, anchor=anchor)
+    if not ps or ps[0].start > 0:
+        return None
+    return Period(ps[0].label, m.end(), m.end() + ps[0].end)
+
+
+def _later_amount(
+    clause: str, values: list[Value], label: str, anchor: tuple[int, int] | None
+) -> Period | None:
+    """The period of a further amount that is guidance for another, not earlier, period."""
+    for prev, v in zip(values, values[1:], strict=False):
+        p = _period_after(clause, v.end, anchor)
+        if p is None or p.label == label or p.label[2:6] < label[2:6]:
+            continue
+        if not _NOT_A_LEVEL.search(clause[prev.end : v.start]):
+            return p
+    return None
+
+
+def _cue_before(cue: re.Pattern[str], cue_text: str, clause_at: int, value_at: int) -> bool:
+    """A forward cue between the clause start and the value (offsets: sentence, clause)."""
+    m = cue.search(cue_text, clause_at)
+    return m is not None and m.end() <= clause_at + value_at
+
+
 def _parse_sentence(
     text: str,
     s: int,
@@ -616,6 +789,7 @@ def _parse_sentence(
     scope = segment_scope(sent)
 
     items: list[Item] = []
+    unused: str | None = None  # why an amount of this sentence was left out (→ review)
     no_period = False
     c0 = 0  # clause offset within the sentence
     for clause in sent.split(";"):
@@ -648,8 +822,15 @@ def _parse_sentence(
             ]
             if not fitted:
                 continue
+            move = _from_to(clause, fitted)
+            if isinstance(move, str):
+                if _cue_before(cue, cue_text, c0, fitted[0].start):
+                    unused = move
+                continue
+            if move is not None:
+                fitted = [move.new, *(f for f in fitted if f.start > move.new.start)]
             # a forward verb must precede the value: past results in the sentence are not guidance
-            if not cue.search(cue_text[c0 : c0 + fitted[0].start]):
+            if not _cue_before(cue, cue_text, c0, fitted[0].start):
                 continue
             bases = _bases(clause[: m.end()])
             if (
@@ -663,8 +844,13 @@ def _parse_sentence(
             main_end = max(v.end for _, v in pairs)
             main_start = min(v.start for _, v in pairs)
             # period: nearest stated before this value, else anywhere in the sentence, else heading
-            window = find_periods(clause[prev_end:main_start], anchor=anchor)
-            if window:
+            window = find_periods(
+                clause[prev_end : move.start if move else main_start], anchor=anchor
+            )
+            own = _period_after(clause, move.new.end, anchor) if move else None
+            if own is not None:  # "from $60 billion in 2025 to $65 billion in 2026"
+                period = Period(own.label, s + c0 + own.start, s + c0 + own.end)
+            elif window:
                 p = window[-1]
                 period = Period(p.label, s + c0 + prev_end + p.start, s + c0 + prev_end + p.end)
             elif sent_periods:
@@ -678,7 +864,11 @@ def _parse_sentence(
                 continue
             prior = None
             pm = _PRIOR.search(clause, main_end, seg_end if seg_end > main_end else len(clause))
-            if pm and pm.start() - main_end < 60:
+            if move is not None:
+                words = clause[move.start : move.old.start] + clause[move.old.end : move.new.start]
+                if move.prior and not _past_actual(words, period.label, anchor):
+                    prior = _shift(move.old, s + c0)
+            elif pm and pm.start() - main_end < 60:
                 after = [
                     f
                     for v in find_values(clause[pm.end() : pm.end() + 60])
@@ -687,8 +877,22 @@ def _parse_sentence(
                 tail = (
                     clause[pm.end() + after[0].end : pm.end() + after[0].end + 30] if after else ""
                 )
-                if after and not _YEAR_AGO.match(tail):  # "down from 78% a year ago" = actual
+                words = (
+                    clause[pm.end() : pm.end() + after[0].start]
+                    + " "
+                    + re.split(r"[,;(]|\.\s", clause[pm.end() + after[0].end :][:60])[0]
+                    if after
+                    else ""
+                )
+                # "down from 78% a year ago", "up from $52 billion in 2025": reported actuals
+                if (
+                    after
+                    and not _YEAR_AGO.match(tail)
+                    and not _past_actual(words, period.label, anchor)
+                ):
                     prior = _shift(after[0], s + c0 + pm.end())
+            if (later := _later_amount(clause, fitted, period.label, anchor)) is not None:
+                unused = f"a second amount, for {later.label}, not stored"
             for basis, v in pairs:
                 items.append(
                     Item(
@@ -707,6 +911,10 @@ def _parse_sentence(
         c0 += len(clause) + 1
     if items:
         out.items.extend(items)
+    if unused is not None:
+        out.unparsed.append(Unparsed(s, e, unused))
+    elif items:
+        pass
     elif no_period:
         out.unparsed.append(Unparsed(s, e, "no period"))
     elif _ASSUMPTION.search(sent) and not _METRIC.search(sent):
