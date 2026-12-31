@@ -23,6 +23,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
+from engine.sec.client import iso
 from engine.sec.xbrl_facts import Concept, Point, build_concept, get_series
 
 TOL = 10  # days: a quarter end matched across tags
@@ -287,15 +288,50 @@ def company_series(engine: sqlite3.Connection, cik: str) -> list[Series]:
     ]
 
 
-def queue_alerts(engine: sqlite3.Connection, ciks: dict[str, str], now: datetime) -> int:
-    """One weekly-digest item per company, series and quarter that triggers (D-M02-43)."""
+EXPIRED = "expired"
+
+
+def _expire(engine: sqlite3.Connection, p: sqlite3.Row, why: str, now: datetime) -> None:
+    """Close a waiting alert as a resolved review item with its reason, so it stays in the
+    review history (D-M02-70, AUD-47). It never used a weekly slot (proposals.queued_this_week)."""
+    item = engine.execute(
+        "INSERT INTO review_queue (module_id, kind, cik, reason, payload, created_at, resolved_at, "
+        "resolution, resolved_by, note) VALUES ('M02', ?, ?, ?, ?, ?, ?, ?, 'engine', ?)",
+        (
+            p["kind"],
+            p["cik"],
+            p["reason"],
+            p["payload"],
+            p["first_seen_at"],
+            iso(now),
+            EXPIRED,
+            why,
+        ),
+    ).lastrowid
+    engine.execute(
+        "UPDATE m02_proposal SET status = 'queued', item_id = ? WHERE prop_key = ?",
+        (item, p["prop_key"]),
+    )
+
+
+def queue_alerts(
+    engine: sqlite3.Connection,
+    ciks: dict[str, str],
+    now: datetime,
+    expired: list[str] | None = None,
+) -> int:
+    """One weekly-digest item per company, series and quarter that triggers (D-M02-43).
+    `expired` collects a line per waiting alert closed because it no longer holds."""
     from engine.themes.proposals import propose
 
     n = 0
     current: set[str] = set()
+    newest: dict[str, str] = {}  # "<cik>:<series>" → latest quarter end
     cutoff = (now.date() - timedelta(days=RECENT_DAYS)).isoformat()
     for ticker, cik in sorted(ciks.items()):
         for s in company_series(engine, cik):
+            if s.latest:
+                newest[f"{cik}:{s.key}"] = s.latest.end
             if not s.alert or not s.latest or s.latest.end < cutoff:
                 continue
             payload = {
@@ -309,6 +345,11 @@ def queue_alerts(engine: sqlite3.Connection, ciks: dict[str, str], now: datetime
             key = f"{cik}:{s.key}:{s.latest.end}"
             current.add(f"m02_fin_alert:{key}")
             new = _new(engine, f"m02_fin_alert:{key}")
+            engine.execute(  # an expired alert that holds again waits again
+                "UPDATE m02_proposal SET status = 'overflow', item_id = NULL WHERE prop_key = ? "
+                "AND item_id IN (SELECT item_id FROM review_queue WHERE resolution = ?)",
+                (f"m02_fin_alert:{key}", EXPIRED),
+            )
             res = propose(
                 engine,
                 "m02_fin_alert",
@@ -319,13 +360,25 @@ def queue_alerts(engine: sqlite3.Connection, ciks: dict[str, str], now: datetime
                 cik=cik,
             )
             n += new and res in ("queued", "overflow")
-    # a waiting alert whose rule no longer holds (first-run DSO rule, D-M02-47) is dropped
+    # a waiting alert that no longer holds (a revised rule, D-M02-47, or a newer quarter) is
+    # closed with its reason; companies outside this run are left alone
     for r in engine.execute(
-        "SELECT prop_key FROM m02_proposal WHERE kind = 'm02_fin_alert' AND status = 'overflow' "
+        "SELECT * FROM m02_proposal WHERE kind = 'm02_fin_alert' AND status = 'overflow' "
         "AND prop_key NOT LIKE 'm02_fin_alert:loop:%'"
     ).fetchall():
-        if r[0] not in current:
-            engine.execute("DELETE FROM m02_proposal WHERE prop_key = ?", (r[0],))
+        _, cik, series, end = r["prop_key"].split(":", 3)
+        if r["prop_key"] in current or cik not in ciks.values():
+            continue
+        last = newest.get(f"{cik}:{series}")
+        if last is not None and last > end:
+            why = f"not shown before a newer quarter ({last}) was stored"
+        elif end < cutoff:
+            why = f"not shown within {RECENT_DAYS} days of the quarter end"
+        else:
+            why = "the alert no longer holds on the stored figures"
+        _expire(engine, r, why, now)
+        if expired is not None:
+            expired.append(f"{r['reason']} — {why}")
     return n
 
 
