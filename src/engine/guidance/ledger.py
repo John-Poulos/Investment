@@ -175,13 +175,33 @@ def _kept_other(
     }
 
 
+def _same_sentence(payload: dict) -> bool:
+    """Both values of the conflict stand in one sentence: its offset cannot tell them apart."""
+    return payload.get("kept_offsets", [None])[0] == payload["other_offsets"][0]
+
+
+def other_item(items: list[Item], key: tuple[str, str, str], payload: dict) -> Item | None:
+    """The parsed item holding the "other" value of a conflict, None when it is not read."""
+    match = [
+        i
+        for i in items
+        if i.quote_start == payload["other_offsets"][0] and (i.metric, i.basis, i.period) == key
+    ]
+    if match and _same_sentence(payload):  # the first is the kept value
+        match = [i for i in match[1:] if not _consistent(match[0].value, i.value)]
+    return match[0] if match else None
+
+
 def protect_kept_other(
     engine: sqlite3.Connection, release: Release, wrong: set[tuple[int, str, str]]
 ) -> int:
     """Before a scan clears the parser's rows: a stored row the owner chose with "keep other"
-    becomes an owner row, value untouched (AUD-23). Returns the rows protected."""
+    becomes an owner row, value untouched (AUD-23). Returns the rows protected. With both
+    values in one sentence the stored row may be the refused one: `restore_kept_other` decides."""
     n = 0
     for key, p in _kept_other(engine, release, wrong).items():
+        if _same_sentence(p):
+            continue
         n += engine.execute(
             "UPDATE guidance SET source = 'owner' WHERE accession = ? AND filename = ? AND "
             "metric = ? AND basis = ? AND period = ? AND quote_start = ?",
@@ -204,11 +224,7 @@ def restore_kept_other(
     a guidance_unparsed item asks for the value; nothing is guessed. Returns rows restored."""
     n = 0
     for key, p in _kept_other(engine, release, wrong).items():
-        start = p["other_offsets"][0]
-        item = next(
-            (i for i in items if i.quote_start == start and (i.metric, i.basis, i.period) == key),
-            None,
-        )
+        item = other_item(items, key, p)
         if item is not None:
             _insert(engine, release, text, sha, replace(item, source="owner"), now)
             n += 1

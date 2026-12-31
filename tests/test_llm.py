@@ -59,7 +59,7 @@ def test_number_and_scale_are_compared_together():
     facts = [D("125000000000"), D("145000000000"), D("2026"), D("16")]
     for ok in (
         "raised to $125-145 billion in 2026", "to $125 billion to $145 billion", "$145B",
-        "between $125 and $145 billion", "$0.145 trillion", "a 16% rate", "145,000 million",
+        "between $125 and $145 billion", "$0.145 trillion", "a 16% rate", "145,000 million", "$145 Billion",
     ):  # fmt: skip
         assert unsupported_numbers(ok, [], facts) == set(), ok
     for bad in ("$145 million", "$145", "145%", "$145 trillion", "$125-145 million"):

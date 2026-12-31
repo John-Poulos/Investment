@@ -31,7 +31,7 @@ from typing import Any
 from engine.financials import queue as m04_queue
 from engine.guidance import labels
 from engine.guidance.calls import anchor_of, management_turns
-from engine.guidance.ledger import TAX_RATE_SANE, Release, _insert, conflict_key
+from engine.guidance.ledger import TAX_RATE_SANE, Release, _insert, conflict_key, other_item
 from engine.guidance.parse import METRICS, parse_call, parse_release
 from engine.guidance.sources import default_grade, origin_of
 from engine.llm.verify import states_value
@@ -657,7 +657,6 @@ def keep_other(
     ).fetchone()
     if doc is None:
         raise ReviewError("The source document is no longer stored.")
-    other_start = p["other_offsets"][0]
     if origin_of(p["accession"]) == "release":
         parsed = parse_release(doc["text"])
     else:
@@ -665,12 +664,8 @@ def keep_other(
                             "filename = ?", (p["accession"], p["filename"])).fetchone()  # fmt: skip
         turns = management_turns(corpus, doc["doc_id"], doc["text"])
         parsed = parse_call(doc["text"], turns, anchor_of(cd["quarter"]) if cd else None)
-    match = [
-        i
-        for i in parsed.items
-        if i.quote_start == other_start and (i.metric, i.basis, i.period) == key
-    ]
-    if not match:
+    other = other_item(parsed.items, key, p)
+    if other is None:
         raise ReviewError("The other value could not be found again in the stored document.")
     filed = engine.execute(
         "SELECT filed FROM guidance_scan WHERE accession = ? AND filename = ?",
@@ -686,7 +681,7 @@ def keep_other(
             (p["accession"], p["filename"], *key),
         )
         _insert(engine, release, doc["text"], doc["sha256"],
-                replace(match[0], source="owner"), iso(now))  # fmt: skip
+                replace(other, source="owner"), iso(now))  # fmt: skip
         _close(engine, item_id, "keep_other", note, by, now)
         engine.execute("COMMIT")
     except Exception:

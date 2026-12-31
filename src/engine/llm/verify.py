@@ -66,7 +66,7 @@ class Amount:
 
 _AMOUNT = re.compile(
     r"(?P<cur>\$\s?)?(?<![\w.])(?P<n>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-    r"(?:[\s-]*(?P<word>trillion|billion|million|thousand|tn|bn|mn)\b|(?P<letter>[TBMK])\b)?"
+    r"(?:[\s-]*(?P<word>(?i:trillion|billion|million|thousand|tn|bn|mn))\b|(?P<letter>[TBMK])\b)?"
     r"(?P<pct>\s?%|\s?percent\b)?",
 )
 _SCALE = {
@@ -85,7 +85,7 @@ def amounts(text: str) -> list[Amount]:
     out: list[Amount] = []
     for m, nxt in zip(reversed(found), [None, *reversed(found)], strict=False):
         n = Decimal(m["n"].replace(",", ""))
-        exp = _SCALE.get(m["word"] or m["letter"] or "")
+        exp = _SCALE.get((m["word"] or "").lower() or m["letter"] or "")
         unit = "%" if m["pct"] else "$" if m["cur"] else None
         values, scaled = {n * Decimal(10) ** (exp or 0)}, exp is not None
         year = m["cur"] is None and re.fullmatch(r"(?:19|20)\d\d", m["n"]) is not None

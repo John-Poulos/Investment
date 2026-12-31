@@ -491,8 +491,10 @@ _RANGE_VERB = re.compile(  # "expected to range from", "ranging from", "in the r
 )
 _ENDS_OF_RANGE = re.compile(r"\b(?:low|lower|bottom|high|upper|top)[- ]?end\b", re.IGNORECASE)
 _OUTLOOK_NOUN = re.compile(
-    r"\b(?:outlook|guidance|guided?|range|forecast|expectations?|expected|estimates?|"
-    r"projections?|projected|targets?|previously)\b",
+    # not "is expected to increase from $60 billion": the verb, so A may be a reported actual
+    r"\b(?:outlook|guidance|guided?|range|forecast(?!\s+to\b)|expectations?|expected(?!\s+to\b)|"
+    r"estimates?|projections?|projected(?!\s+to\b)|targets?|previously|provided|communicated|"
+    r"indicated)\b",
     re.IGNORECASE,
 )
 _TRAILING_PM = re.compile(
@@ -710,6 +712,12 @@ def _from_to(clause: str, fitted: list[Value]) -> _Move | str | None:
     if v.kind == "range" and len(parts) == 2:  # "$60 billion to $65 billion", read as one range
         if _RANGE_VERB.search(before) or not changed or min(v.low, v.high) < 0:
             return None
+        if len(fitted) > 1 and _TO_LEAD.search(clause[v.end : fitted[1].start]):
+            # "from $64 billion to $72 billion to a range of $66 billion to $72 billion"
+            if fitted[1].kind != "range":
+                return "from-to wording: one range or a change"
+            words = before + clause[lead.start() : v.start] + clause[v.end : fitted[1].start]
+            return _Move(fitted[1], v, lead.start(), bool(_OUTLOOK_NOUN.search(words)))
         if _RANGE_NOUN.search(before) and v.low < v.high:
             return "from-to wording: one range or a change"
         cut = v.end - len(parts[1])

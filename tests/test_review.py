@@ -145,6 +145,23 @@ def test_keep_other_answered_before_the_fix_is_protected(dbs, reverted):
     assert sum(r.kept_other for r in scan_all(engine, corpus, NOW, force=True)) == 0
 
 
+@pytest.mark.parametrize("answered_by_old_code", [False, True])
+def test_keep_other_with_both_values_in_one_sentence(dbs, answered_by_old_code):
+    """One offset for both values: the refused one must not become the owner's row."""
+    engine, corpus = dbs
+    _filing(engine, "c2", "2.02", filed="2026-07-29")
+    _doc(corpus, "c2", "Outlook\nWe expect 2026 revenue of $10 billion; excluding fuel, we expect "
+         "2026 revenue of $12 billion.\n")  # fmt: skip
+    scan_all(engine, corpus, NOW)
+    (it,) = [i for i in review.items(engine) if i.kind == "guidance_conflict"]
+    assert it.payload["kept_offsets"] == it.payload["other_offsets"]
+    review.keep_other(engine, corpus, it.item_id, "", "owner", NOW)
+    if answered_by_old_code:  # it stored the first value of the sentence again
+        engine.execute("UPDATE guidance SET source = 'sentence', low = 10e9, high = 10e9")
+    scan_all(engine, corpus, NOW, force=True)
+    assert _revenue(engine) == [(12e9, 12e9, "owner")]
+
+
 def test_keep_other_later_marked_wrong_is_not_restored(dbs):
     engine, corpus = dbs
     it = seeded(engine, corpus)["guidance_conflict"]

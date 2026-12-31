@@ -460,6 +460,18 @@ def test_from_a_to_b_takes_the_new_value():
         "We are updating our outlook for 2026 capital expenditures range from $64–72 billion to $66–72 billion.",
     ):
         assert one(text) == (old_new, []), text
+    # both ranges spelled out: the first is the old range, not a move from 64 to 72
+    for text in (
+        "We are raising our 2026 capital expenditures outlook from $64 billion to $72 billion to a range of $66 billion to $72 billion.",
+        "We are raising our 2026 capital expenditures outlook from $64 billion to $72 billion, to $66 billion to $72 billion.",
+    ):
+        assert one(text) == (old_new, []), text
+    r = parse_release(
+        "We are raising our 2026 revenue outlook from $64 billion to $72 billion to $75 billion.\n"
+    )
+    assert r.items == [] and len(r.unparsed) == 1
+    verb = "2026 capital expenditures are expected to increase from $60 billion to $65 billion."
+    assert one(verb) == (("FY2026", 65, 65, None), [])  # 60 may be the past actual
     lowered = (
         "We are lowering our 2026 capital expenditures guidance from $72 billion to $64 billion."
     )
