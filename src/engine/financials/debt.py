@@ -82,6 +82,7 @@ class Book:
         self.dc = get(DEBT_CURRENT, "I")
         self.ltdc = get(LTD_CURRENT, "I")
         self.stb = get("short_term_borrowings", "I")
+        self.cp = get("commercial_paper", "I")
         self.cash = get("cash", "I")
         self.sti = get(sti_concept(), "I")
         self.rev = {**get("revenue", "FY"), **get("revenue", "TTM")}
@@ -100,16 +101,16 @@ class Book:
 
         cur, ctext = None, ""
         dc, ltdc, stb = _at(self.dc, end), _at(self.ltdc, end), _at(self.stb, end)
+        # short-term borrowings hold the commercial paper; the paper alone only without them
+        other, name = stb, "ShortTermBorrowings"
+        if stb is None:
+            other, name = _at(self.cp, end), "CommercialPaper"
         if dc is not None:
             cur, ctext = take(dc, "DebtCurrent"), "DebtCurrent"
-        elif ltdc is not None or stb is not None:
-            cur = (take(ltdc, "LongTermDebtCurrent") or 0.0) + (
-                take(stb, "ShortTermBorrowings") or 0.0
-            )
+        elif ltdc is not None or other is not None:
+            cur = (take(ltdc, "LongTermDebtCurrent") or 0.0) + (take(other, name) or 0.0)
             ctext = " + ".join(
-                n
-                for n, p in (("LongTermDebtCurrent", ltdc), ("ShortTermBorrowings", stb))
-                if p is not None
+                n for n, p in (("LongTermDebtCurrent", ltdc), (name, other)) if p is not None
             )
         nonc = _at(self.ltd, end)
         total = None
@@ -118,11 +119,9 @@ class Book:
             total = take(nonc, "long-term debt") + (cur or 0.0)
             text = "long-term debt + " + (ctext or "no current-debt tag (taken as none, named)")
         elif (lt := _at(self.ltd_total, end)) is not None:
-            total = take(lt, "LongTermDebt (incl. current)") + (
-                take(stb, "ShortTermBorrowings") if stb is not None else 0.0
-            )
+            total = take(lt, "LongTermDebt (incl. current)") + (take(other, name) or 0.0)
             text = "LongTermDebt (incl. current maturities)" + (
-                " + ShortTermBorrowings" if stb is not None else ""
+                f" + {name}" if other is not None else ""
             )
         elif cur is not None:
             total, text = cur, ctext + " (no long-term debt tag)"

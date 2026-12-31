@@ -211,7 +211,8 @@ def _ev(pts: Points, book: Book, cap: float, end: str) -> tuple[float | None, st
     adds, notes = [f"market cap {money(cap)}"], []
     debt = dp.total_debt
     if debt is None:
-        tagged = [e for d in (book.ltd, book.ltd_total, book.dc, book.ltdc, book.stb) for e in d]
+        lines = (book.ltd, book.ltd_total, book.dc, book.ltdc, book.stb, book.cp)
+        tagged = [e for d in lines for e in d]
         last = max(tagged) if tagged else None
         if last is None:  # live check 1 (GFS has debt): untagged is missing, never zero
             return None, "", "debt untagged (no debt tag ever stored)", srcs

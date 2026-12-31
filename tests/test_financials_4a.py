@@ -15,8 +15,20 @@ from pathlib import Path
 
 import pytest
 
-from engine.financials import debt, distress, gate, gate_step, gate_view, models, queue
+from engine import m01_rules
+from engine.financials import (
+    cvd,
+    debt,
+    distress,
+    gate,
+    gate_step,
+    gate_view,
+    models,
+    queue,
+    signal_rows,
+)
 from engine.sec.xbrl_facts import store_concept
+from engine.signals import Source, write_signal
 from tests.conftest import FIXTURES, FakeTransport, ok
 
 M04 = FIXTURES / "m04"
@@ -951,3 +963,140 @@ def test_gate_summary_says_already_proposed_and_lists_open_items(dbs, make_clien
     assert "m04_gate_fail already proposed by an earlier run 1" in text and "suppressed" not in text
     assert "Open Part 4a items: 1" in text and "m04_gate_fail RIVN (item 1" in text
     assert "12-month test passes; + 4 × burn warns" in text
+
+
+# --- Signal rows of a resolved state (audit fix AUD-14, D-M04-110) -------------------------------
+
+
+def _m04_event(engine, cik, acc, filed, state):
+    engine.execute(
+        "INSERT INTO m04_event (accession, item, cik, form, filed, class, base_state, state, review, "
+        "clears_when, note, first_seen_at, computed_at) VALUES (?, '3.01', ?, '8-K', ?, 'delisting', "
+        "'fail', ?, 1, '', '', 'n', 'n')",
+        (acc, cik, filed, state),
+    )
+
+
+def test_a_resolved_delisting_no_longer_holds_the_gate_at_fail(dbs):
+    engine, _ = dbs
+    z_company(engine, INTC, "INTC", 20, self_funding=False)
+    quarter(engine, INTC, "2025-07-01", "2025-09-30", "2025-10-29", 2400, 700)
+    quarter(engine, INTC, "2025-10-01", "2025-12-31", "2026-02-10", 1600, 900, form="10-K")
+    filed = engine.execute("SELECT max(filed) FROM fact WHERE cik = ?", (INTC,)).fetchone()[0]
+    assert filed < "2026-09-20" < TODAY
+    _m04_event(engine, INTC, "0000050863-26-000900", "2026-09-20", "fail")
+    first = gate_step.company_gate(engine, "INTC", INTC, NOW, mf=MF)
+    row = m01_rules.read_m04(engine, INTC).gate
+    assert first.gate.state == "fail" and (row.text, row.as_of) == ("fail", "2026-09-20")
+    for cik, day, state in ((INTC, "2026-01-02", "warn"), (BA, "2026-10-01", "fail")):
+        write_signal(  # an older row and another company's row are history: they stay
+            engine, cik=cik, module_id="M04", signal="survival_gate", as_of=day, value_text=state,
+            method="m", sources=[Source("a", day)],
+        )  # fmt: skip
+    engine.execute("UPDATE m04_event SET state = 'resolved'")
+    gp = gate_step.gate_pass(engine, {"INTC": INTC}, NOW, mf=MF)
+    row = m01_rules.read_m04(engine, INTC).gate
+    assert row.text == gp.companies["INTC"].gate.state != "fail" and row.as_of == filed
+    left = engine.execute(
+        "SELECT cik, as_of FROM signal WHERE signal = 'survival_gate' AND timeframe = 'MY' "
+        "ORDER BY cik, as_of"
+    ).fetchall()
+    assert [tuple(r) for r in left] == [
+        (BA, "2026-10-01"), (INTC, "2026-01-02"), (INTC, filed)]  # fmt: skip
+    report = "\n".join(gate_step.local_lines(gp))
+    assert "INTC: survival_gate fail dated 2026-09-20 removed" in report
+
+
+def test_missing_inputs_and_a_run_for_a_past_day_remove_nothing(dbs):
+    engine, _ = dbs
+    src = [Source("a", "2026-05-01")]
+    kw = dict(cik=RIVN, ticker="RIVN", module_id="M04", signal="survival_gate", method="m")
+    signal_rows.write(engine, **kw, as_of="2026-08-01", value_text="fail", sources=src)
+    gone: list[str] = []
+    signal_rows.write(
+        engine, **kw, as_of="2026-05-01", missing="no cash", today=TODAY, dropped=gone
+    )
+    signal_rows.write(engine, **kw, as_of="2026-05-01", value_text="incomplete", sources=src,
+                      today=TODAY, dropped=gone, settled=False)  # fmt: skip
+    signal_rows.write(engine, **kw, as_of="2026-05-01", value_text="pass", sources=src,
+                      today="2026-06-01", dropped=gone)  # fmt: skip
+    assert gone == [] and m01_rules.read_m04(engine, RIVN).gate.text == "fail"
+    signal_rows.write(engine, **kw, as_of="2026-05-01", value_text="pass", sources=src, today=TODAY,
+                      dropped=gone)  # fmt: skip
+    assert len(gone) == 1 and m01_rules.read_m04(engine, RIVN).gate.text == "pass"
+
+
+# --- Commercial paper and stale inputs (AUD-43, -44; D-M04-118, -119) ----------------------------
+
+
+@pytest.mark.parametrize(
+    ("tags", "want12", "want_total"),
+    [
+        (dict(LongTermDebtCurrent=100, CommercialPaper=60), 160, 1060),  # AAPL's tags
+        (dict(LongTermDebtCurrent=100, CommercialPaper=60, ShortTermBorrowings=70), 170, 1070),
+        (dict(DebtCurrent=160, CommercialPaper=60), 160, 1060),  # inside DebtCurrent (D-M04-33)
+        (dict(CommercialPaper=60), 60, 960),
+    ],
+)
+def test_commercial_paper_is_debt_unless_a_wider_tag_holds_it(dbs, tags, want12, want_total):
+    engine, _ = dbs
+    c, end = "0000000002", "2026-06-30"
+    base = {"LongTermDebtNoncurrent": 900, "CashAndCashEquivalentsAtCarryingValue": 200}
+    inst(engine, c, end, "2026-08-10", **base, **tags)
+    d12, text, _used = gate._debt12(engine, c, TODAY, end, False)
+    assert d12 == want12 * M
+    p = debt.Book(engine, c, TODAY).point(end)
+    assert p.total_debt == want_total * M
+    named = "ShortTermBorrowings" not in tags and "DebtCurrent" not in tags
+    assert ("+ CommercialPaper" in p.debt_text) == named
+
+
+def test_commercial_paper_beside_the_long_term_total(dbs):
+    engine, _ = dbs
+    c, end = "0000000002", "2026-06-30"
+    inst(engine, c, end, "2026-08-10", LongTermDebt=1000, CommercialPaper=60)
+    p = debt.Book(engine, c, TODAY).point(end)
+    assert p.total_debt == 1060 * M and "+ CommercialPaper" in p.debt_text
+
+
+def test_old_cash_flows_do_not_pair_with_a_new_balance_sheet(dbs):
+    engine, _ = dbs
+    c = "0000000001"
+    entity(engine, c, "Stale Flow Co", "3711", ticker="STAL")
+    quarter(engine, c, "2025-07-01", "2025-09-30", "2025-11-10", 100, 10)
+    quarter(engine, c, "2025-10-01", "2025-12-31", "2026-02-10", 100, 10)
+    inst(engine, c, "2026-03-31", "2026-05-10", CashAndCashEquivalentsAtCarryingValue=500)
+    g = gate.evaluate(engine, c, "STAL", TODAY, models=MF, calendar=False)
+    assert g.state == "pass" and "2025-12-31" in g.input_age  # one quarter older: named
+    inst(engine, c, "2026-06-30", "2026-08-10", CashAndCashEquivalentsAtCarryingValue=500)
+    g = gate.evaluate(engine, c, "STAL", TODAY, models=MF, calendar=False)
+    assert g.state == "incomplete" and not g.bases
+    assert any("operating cash flow ends 2025-12-31" in m for m in g.missing)
+    assert g.gate_inputs[0][0] == "operating_cash_flow"
+
+
+def test_cvd_reads_no_state_from_old_revenue(dbs):
+    engine, _ = dbs
+    c, tag = "0000000001", "Revenues"
+    entity(engine, c, "Stale Revenue Co", "3711", ticker="STAL")
+    for y, v in ((2023, 1000), (2024, 900)):
+        fact(engine, c, tag, f"{y}-01-01", f"{y}-12-31", v, f"{y + 1}-02-10", "10-K")
+        inst(engine, c, f"{y}-12-31", f"{y + 1}-02-10", "10-K", Assets=5000)
+    inst(engine, c, "2025-03-31", "2025-05-10", Assets=5000)
+    r = cvd.evaluate(engine, c, "STAL", "2025-05-20", models=MF, calendar=False)
+    assert not r.missing and r.active
+    inst(engine, c, "2025-06-30", "2025-08-10", Assets=5000)
+    r = cvd.evaluate(engine, c, "STAL", "2025-08-20", models=MF, calendar=False)
+    assert "12-month revenue ends 2024-12-31" in r.missing and r.state is None and not r.active
+
+
+def test_cvd_quarter_test_ignores_a_quarter_older_than_the_year(dbs):
+    engine, _ = dbs
+    c = "0000000001"
+    for y, v in ((2022, 100), (2023, 60)):  # quarters tagged until mid-2023 only, −40%
+        fact(engine, c, "Revenues", f"{y}-04-01", f"{y}-06-30", v, f"{y}-08-10")
+    for y in (2023, 2024):
+        fact(engine, c, "Revenues", f"{y}-01-01", f"{y}-12-31", 400, f"{y + 1}-02-10", "10-K")
+    a = cvd.activation(engine, c, "2025-03-01")
+    assert a.ref == "2024-12-31" and not a.triggers
+    assert any("newest quarterly revenue ends 2023-06-30" in t for t in a.tests)

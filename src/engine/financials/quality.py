@@ -42,7 +42,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date
 
-from engine.financials.capex import fiscal_label, is_fy_end, near
+from engine.financials.capex import fiscal_label, is_fy_end, near, year_before
 from engine.financials.peers import GOODWILL, acquisition_note
 from engine.moneyflow.periods import fiscal_year_end
 from engine.sec.asof import FOREIGN_INTERIM_FORMS, PERIODIC_FORMS, is_foreign_filer
@@ -938,12 +938,28 @@ def cash_conversion(fx: Facts, stage: str | None, tag: str | None = None) -> Cas
         cc.state, cc.why = "not_meaningful", "model tag asset_treasury (D-M04-8)"
         return cc
     years = [year_ni(fx, e) for e in ends]
+    # a year known from net income or cash flow only still counts as the newest (D-M04-113)
+    for e in sorted({*fx.fy("net_income"), *fx.fy("operating_cash_flow")}):
+        if not any(near(e, y.end) for y in years):
+            years.append(year_ni(fx, e))
+    years.sort(key=lambda y: y.end)
     full = [y for y in years if y.ni is not None and y.cfo is not None]
     if len(full) < 3:
         cc.why = f"{len(full)} fiscal year(s) with net income and operating cash flow (3 needed)"
         cc.years = full
         return cc
-    last3 = full[-3:]
+    last3 = years[-3:]
+    for y in reversed(last3):  # an older year never stands in for a missing one (D-M04-113)
+        gone = [w for w, v in (("net income", y.ni), ("operating cash flow", y.cfo)) if v is None]
+        if gone:
+            cc.why = f"{y.label} {' and '.join(gone)} missing: no 3-year sum over older years"
+            break
+        if y is not last3[0] and year_before([o.end for o in years], y.end) is None:
+            cc.why = f"no fiscal year stored before {y.label}: no 3-year sum over older years"
+            break
+    if cc.why:
+        cc.years = full[-3:]
+        return cc
     cc.years = last3
     cc.sources = [v for y in last3 for v in (y.ni, y.cfo) if v]
     ni = sum(y.basis_ni for y in last3)
@@ -977,7 +993,7 @@ def cash_conversion(fx: Facts, stage: str | None, tag: str | None = None) -> Cas
         if ta_t is None or ta_p is None or y.basis_ni is None:
             continue
         hist.append((y.label, (y.basis_ni - y.cfo.value) / ((ta_t.value + ta_p.value) / 2)))
-    if hist:
+    if hist and hist[-1][0] == last3[-1].label:
         cc.accruals = hist[-1][1]
         prior = [v for _, v in hist[:-1]][-HISTORY_YEARS:]
         cc.accruals_hist = hist[-(HISTORY_YEARS + 1) :]

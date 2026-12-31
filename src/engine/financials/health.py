@@ -31,7 +31,7 @@ import statistics
 from dataclasses import dataclass, field
 
 from engine.financials import peer_facts, peer_z, peers
-from engine.financials.capex import at, fiscal_label, fy_points, near
+from engine.financials.capex import at, fiscal_label, fy_points, near, year_before
 from engine.sec.asof import AsOfPoint, facts_as_of
 from engine.sec.identity import normalize_cik
 from engine.sec.xbrl_facts import Concept
@@ -139,10 +139,7 @@ class Book:
         return at(src or {}, end)
 
     def prior(self, end: str, back: int = 1) -> str | None:
-        i = next((k for k, e in enumerate(self.ends) if near(e, end)), None)
-        if i is None or i - back < 0:
-            return None
-        return self.ends[i - back]
+        return year_before(self.ends, end, back)
 
     def cfo_note(self, end: str | None) -> str:
         return f"; {CFO_CONT_NOTE}" if end and any(near(e, end) for e in self.cfo_cont) else ""

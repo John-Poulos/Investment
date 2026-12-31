@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from engine.financials import queue
-from engine.financials.text import clean, docs_for, sentence_at
+from engine.financials.text import clean, docs_for, modal_re, sentence_at
 from engine.sec.client import iso
 from engine.sec.identity import entity_links, normalize_cik
 
@@ -137,7 +137,7 @@ def _quote(text: str, m: re.Match) -> str:
     return clean(text[a:b])
 
 
-HYPOTHETICAL = re.compile(r"\b(?:if|may|could|would|might|unless|in the event)\b", re.I)
+HYPOTHETICAL = modal_re("if", "could", "would", "might", "unless", "in the event")
 
 
 def _first_real(rx: re.Pattern, text: str, hypothetical_ok: bool = False) -> re.Match | None:

@@ -68,6 +68,7 @@ from engine.financials.text import (
     clean,
     doc_scale,
     docs_for,
+    modal_re,
     numbers,
     passages_for,
     quote_at,
@@ -180,7 +181,7 @@ ERROR_WORD = re.compile(
     re.I,
 )
 PRIOR_WORD = re.compile(r"previously (?:issued|reported)|prior[- ]periods?", re.I)
-HYPOTHETICAL = re.compile(r"\b(?:if|may|could|would|might|should)\b", re.I)
+HYPOTHETICAL = modal_re("if", "could", "would", "might", "should")
 
 
 # --- Facts ----------------------------------------------------------------------------------

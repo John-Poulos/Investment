@@ -51,7 +51,7 @@ from engine.financials import models as models_mod
 from engine.financials import stage as stage_mod
 from engine.financials import status as status_mod
 from engine.financials.capex import at, fiscal_label, fy_points, near
-from engine.sec.asof import AsOfPoint, facts_as_of
+from engine.sec.asof import AsOfPoint, facts_as_of, is_foreign_filer
 from engine.sec.identity import normalize_cik
 from engine.sec.xbrl_facts import Concept
 from engine.signals import Source
@@ -77,6 +77,7 @@ SWING_PP = 5.0  # turning points (D-M04-54)
 SURGE = 1.5  # D-M04-64
 CUT = 0.20  # S6.4
 REV_ROSE = 0.10  # revenue > 10%† above its own 3-year average → capex read on the level
+STALE_DAYS = 100  # revenue older than the newest balance sheet by over a quarter (D-M04-119)
 INSUFFICIENT = "insufficient_data"  # D-M04-102 as amended (Part 8a live check 1)
 INSUFFICIENT_WHY = "fewer than 2 rows present in Q1/Q2"
 # Digital-asset fair-value lines inside operating income (ASU 2023-08; Part 6 swing tags):
@@ -303,6 +304,22 @@ class Activation:
     rev_growth: float | None
     filed: str
     sources: list[Source]
+    stale: str = ""  # the 12-month revenue is too old to read a state from (D-M04-119)
+
+
+def _stale(engine, cik: str, as_of: str, ref: str) -> str:
+    """Why the newest 12-month revenue is not today's: it ends more than STALE_DAYS before the
+    newest balance sheet (a foreign filer, annual or half-yearly: the gate's 16 months)."""
+    newest = max(_points(engine, cik, "total_assets", as_of, "I"), default=None)
+    limit = STALE_DAYS
+    if is_foreign_filer(engine, cik):
+        limit = round(gate.FOREIGN_MONTHS * 30.5)
+    if newest is None or (_d(newest) - _d(ref)).days <= limit:
+        return ""
+    return (
+        f"12-month revenue ends {ref}, balance sheet {newest}: older than {limit} days, "
+        "no state (D-M04-119)"
+    )
 
 
 def crypto_operating(engine, cik: str, as_of: str, end: str | None):
@@ -380,6 +397,8 @@ def activation(
     srcs = _src(pt, f"revenue {kind} {ref}")
     if not q:
         tests.append("latest quarter: no quarterly revenue (annual filer)")
+    elif (_d(ref) - _d(max(q))).days > STALE_DAYS:
+        tests.append(f"latest quarter: missing (newest quarterly revenue ends {max(q)})")
     else:
         qe = max(q)
         qb = _year_before(q, qe)
@@ -396,7 +415,8 @@ def activation(
                 tests.append(f"latest quarter {_pct(qg)}")
             srcs += _src(q[qe], f"revenue quarter {qe}")
     filed = max([pt.filed] + ([q[max(q)].filed] if q else []))
-    return Activation(ref, kind, trig, tests, growth, filed, srcs)
+    old = _stale(engine, f.cik, as_of, ref)
+    return Activation(ref, kind, trig, tests, growth, filed, srcs, old)
 
 
 # --- Q1 rows ---------------------------------------------------------------------------------
@@ -930,14 +950,14 @@ def trough_row(engine, cik, as_of, bk: health.Book) -> Row:
     oi = fy_points(engine, bk.cik, "operating_income", as_of)
     ric = trends.roic_inputs(engine, bk.cik, as_of)
     years, gms, roics = [], [], []
-    for k, e in enumerate(bk.ends):
+    for e in bk.ends:
         r, g = bk.v("revenue", e), bk.gross(e)
         if r is None or g is None or not r:
             continue
         wd = bk_wd(engine, bk, e, as_of)
         years.append(e)
         gms.append((g + wd) / r * 100)
-        cell = trends.roic(ric, e, bk.ends[k - 1] if k else None, oi)
+        cell = trends.roic(ric, e, bk.prior(e), oi)
         roics.append(cell.value * 100 if cell.value is not None else None)
     if len(gms) < 3:
         row.why = "insufficient history: fewer than 3 fiscal years with gross margin"
@@ -1402,8 +1422,8 @@ def evaluate(
     c.f_quality = health.f_quality(engine, norm, as_of, stage=c.stage, tag=c.tag, book=bk)
     c.f_score = health.piotroski(engine, norm, as_of, book=bk)
     c.g_score = health.mohanram(engine, norm, ticker or norm, as_of, cache=cache, book=bk)
-    if act.ref is None:
-        c.missing = "no 12-month revenue stored"
+    if act.ref is None or act.stale:
+        c.missing = act.stale or "no 12-month revenue stored"
         c.m01 = m01_reading(engine, c)
         return c
     c.sources = act.sources
@@ -1411,7 +1431,7 @@ def evaluate(
     c.triggers, c.tests = act.triggers, act.tests
     before = activation(engine, norm, prev_as_of, treasury=treasury) if act.filed else None
     c.active = bool(act.triggers) or bool(
-        before and before.ref and before.ref != act.ref and before.triggers
+        before and before.ref and not before.stale and before.ref != act.ref and before.triggers
     )
     if not act.triggers and c.active:
         c.triggers = [

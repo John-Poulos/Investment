@@ -405,6 +405,24 @@ def test_hypothetical_delisting_wording_is_a_deficiency():
     assert events.classify_301("")[0] == "unread"
 
 
+@pytest.mark.parametrize("month", ["June", "May"])
+def test_the_month_may_hides_no_event_rating_or_error(month):
+    """AUD-4: the same text dated in May or June reads the same."""
+    for text, klass in (
+        (f"On {month} 14, 2026, the Company regained compliance with the minimum bid price rule.", "regained"),
+        (f"On {month} 14, 2026, Nasdaq determined to delist the Company\u2019s shares.", "delisting"),
+        (f"By {month} the Company had not regained compliance.", "missed_cure"),
+    ):  # fmt: skip
+        assert events.classify_301(text)[0] == klass, text
+    got = ratings.classify_sentence(
+        f"In {month} 2026, Moody\u2019s downgraded our credit rating to Baa3."
+    )
+    assert got is not None and got[0] == "downgrade"
+    assert restate.is_error_sentence(
+        f"In {month} 2026, we identified errors in our previously issued financial statements."
+    )
+
+
 # --- Ratings (S3.7) ------------------------------------------------------------------------------
 
 

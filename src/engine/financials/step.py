@@ -38,7 +38,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from engine.financials import (
@@ -49,6 +49,7 @@ from engine.financials import (
     peer_z,
     profile,
     shares,
+    signal_rows,
     status,
     trends,
 )
@@ -56,7 +57,7 @@ from engine.guidance import record
 from engine.sec.client import SecClient
 from engine.sec.cover import fetch_cover, r1_done
 from engine.sec.results import Failed, NotFound, Ok
-from engine.signals import Source, write_signal
+from engine.signals import Source
 
 ANNUAL_COVER_FORMS = ("10-K", "10-KT", "20-F", "40-F")
 QUARTERLY_COVER_FORMS = ("10-Q", "10-QT")
@@ -199,23 +200,28 @@ def _part3_local(engine, corpus, companies, now) -> list[str]:
         return [f"  Part 3: error — {type(e).__name__}: {e}"]
 
 
-def share_signals(engine: sqlite3.Connection, cik: str, ticker: str | None, today: str) -> int:
+def share_signals(
+    engine: sqlite3.Connection, cik: str, ticker: str | None, today: str,
+    dropped: list[str] | None = None,
+) -> int:  # fmt: skip
     """`shares_cover` and `implied_float_shares` (information rows, weight 0)."""
     n = 0
     covers = shares.cover_counts(engine, cik)
     latest = shares.latest_periodic(engine, cik)
     if covers and covers[0].value is not None:
         v = covers[0]
-        n += write_signal(
-            engine, cik=cik, ticker=ticker, module_id=MODULE, signal="shares_cover",
+        n += signal_rows.write(
+            engine, today=today, dropped=dropped, cik=cik, ticker=ticker, module_id=MODULE,
+            signal="shares_cover",
             as_of=v.date, value=v.value, info=("MY", "PT", "ST"),
             method=f"{v.tag}" + (f"; classes: {', '.join(f'{c} {s:,.0f}' for c, s in v.classes)}"
                                  if v.classes else "") + (f"; {v.note}" if v.note else ""),
             sources=[Source(v.accession, v.first_filed or v.date, "A", "cover")],
         )  # fmt: skip
     else:
-        n += write_signal(
-            engine, cik=cik, ticker=ticker, module_id=MODULE, signal="shares_cover",
+        n += signal_rows.write(
+            engine, today=today, dropped=dropped, cik=cik, ticker=ticker, module_id=MODULE,
+            signal="shares_cover",
             as_of=(latest["report_date"] if latest and latest["report_date"] else today),
             method="cover count", missing=shares.cover_missing_reason(engine, cik),
             info=("MY", "PT", "ST"),
@@ -223,8 +229,9 @@ def share_signals(engine: sqlite3.Connection, cik: str, ticker: str | None, toda
     floats = [f for f in shares.implied_float(engine, cik) if f.value is not None]
     if floats:
         f = floats[0]
-        n += write_signal(
-            engine, cik=cik, ticker=ticker, module_id=MODULE, signal="implied_float_shares",
+        n += signal_rows.write(
+            engine, today=today, dropped=dropped, cik=cik, ticker=ticker, module_id=MODULE,
+            signal="implied_float_shares",
             as_of=f.date, value=round(f.value), info=("MY", "PT", "ST"), method=f.note,
             sources=[Source(f.accession, f.latest_filed or f.date, "A", "dei:EntityPublicFloat")],
         )  # fmt: skip
@@ -236,15 +243,17 @@ TREND_SIGNALS = ("rev_yoy", "rev_cagr3", "fcf_growth", "fcf_growth_oe", "gm_tren
 
 
 def capex_signals(
-    engine: sqlite3.Connection, cik: str, ticker: str | None, view: capex.CapexView, today: str
-) -> int:
+    engine: sqlite3.Connection, cik: str, ticker: str | None, view: capex.CapexView, today: str,
+    dropped: list[str] | None = None,
+) -> int:  # fmt: skip
     """`capex_maint`, `capex_growth`, `owner_earnings` for the latest fiscal year (info)."""
     n = 0
     y = view.years[-1] if view.years else None
     for name, attr in (("capex_maint", "maintenance"), ("capex_growth", "growth"),
                        ("owner_earnings", "owner_earnings")):  # fmt: skip
         if y is None:
-            n += write_signal(engine, cik=cik, ticker=ticker, module_id=MODULE, signal=name,
+            n += signal_rows.write(engine, cik=cik, ticker=ticker, module_id=MODULE, signal=name,
+                              today=today, dropped=dropped,
                               as_of=today, method="capex split (D-M04-6)",
                               missing="no total capex stored", info=("MY", "PT", "ST"))  # fmt: skip
             continue
@@ -256,30 +265,34 @@ def capex_signals(
             method += "; owner earnings = OCF − maintenance capex − SBC (information, D-M04-6)"
         v = getattr(y, attr)
         if v is None:
-            n += write_signal(engine, cik=cik, ticker=ticker, module_id=MODULE, signal=name,
+            n += signal_rows.write(engine, cik=cik, ticker=ticker, module_id=MODULE, signal=name,
+                              today=today, dropped=dropped,
                               as_of=y.filed or y.end, method=method, missing=y.missing(attr),
                               sources=srcs, info=("MY", "PT", "ST"))  # fmt: skip
         else:
-            n += write_signal(engine, cik=cik, ticker=ticker, module_id=MODULE, signal=name,
+            n += signal_rows.write(engine, cik=cik, ticker=ticker, module_id=MODULE, signal=name,
+                              today=today, dropped=dropped,
                               as_of=y.filed or y.end, value=round(v), method=method,
                               sources=srcs, info=("MY", "PT", "ST"))  # fmt: skip
     return n
 
 
 def trend_signals(
-    engine: sqlite3.Connection, cik: str, ticker: str | None, view: trends.TrendsView
-) -> int:
+    engine: sqlite3.Connection, cik: str, ticker: str | None, view: trends.TrendsView,
+    today: str | None = None, dropped: list[str] | None = None,
+) -> int:  # fmt: skip
     """The core trend rows as information signals (D-M04-11: no vote until Part 8)."""
     n = 0
     for s in view.signals:
         srcs = [Source(a, f, "A") for a, f in s.sources if a]
         common = dict(engine=engine, cik=cik, ticker=ticker, module_id=MODULE, signal=s.name,
-                      as_of=s.as_of, info=("MY", "PT", "ST"))  # fmt: skip
+                      as_of=s.as_of, info=("MY", "PT", "ST"), today=today,
+                      dropped=dropped)  # fmt: skip
         if s.missing is not None or not srcs:
-            n += write_signal(**common, method=s.method, missing=s.missing or "no inputs",
+            n += signal_rows.write(**common, method=s.method, missing=s.missing or "no inputs",
                               sources=srcs)  # fmt: skip
         else:
-            n += write_signal(**common, method=s.method, value=s.value, value_text=s.text,
+            n += signal_rows.write(**common, method=s.method, value=s.value, value_text=s.text,
                               sources=srcs)  # fmt: skip
     return n
 
@@ -290,6 +303,7 @@ class Part1b:
     trends: trends.TrendsView
     record: record.Record
     peers: peer_z.Comparison | None = None
+    dropped: list[str] = field(default_factory=list)  # later-dated signal rows removed
 
 
 def part1b(
@@ -316,14 +330,44 @@ def part1b(
         at = now.isoformat(timespec="seconds")
         capex.store_split(engine, cv, at)
         record.store(engine, rec, at)
-        capex_signals(engine, cik, ticker, cv, today.isoformat())
-        trend_signals(engine, cik, ticker, tv)
+        dropped: list[str] = []
+        day = today.isoformat()
+        capex_signals(engine, cik, ticker, cv, day, dropped)
+        trend_signals(engine, cik, ticker, tv, day, dropped)
         record.write_signals(engine, rec, ticker, today)
+        _supersede_hit_rate(engine, rec, ticker, day, dropped)
         engine.execute("COMMIT")
     except Exception:
         engine.execute("ROLLBACK")
         raise
-    return Part1b(cv, tv, rec, comp)
+    return Part1b(cv, tv, rec, comp, dropped)
+
+
+def _supersede_hit_rate(engine, rec: record.Record, ticker, today: str, dropped: list[str]) -> None:
+    """A scored `guidance_hit_rate` is dated by the actuals; the "no scored guide" rows before
+    it by their day. `guidance_removed` rows are events and are never removed."""
+    scored = [o for o in rec.outcomes if o.kind == "score" and o.outcome in ("hit", "miss")]
+    if scored:
+        as_of = max((o.actual_filed or o.end) for o in scored)
+        signal_rows.supersede(engine, rec.cik, "guidance_hit_rate", as_of, today, dropped,
+                              ticker=ticker)  # fmt: skip
+
+
+def _supersede_status(
+    engine: sqlite3.Connection, rec: status.StatusRow, ticker: str | None, today: str,
+    dropped: list[str],
+) -> None:  # fmt: skip
+    """`filing_status` is written by status.py. Once the late report is stored, the company
+    reads `current` (its filing day) or `stale` (the next period's end), either of which can be
+    earlier than the due date the `overdue` row carries: that row goes."""
+    as_of = {"current": rec.filed, "stale": rec.period_end}.get(rec.status)
+    row = engine.execute(
+        "SELECT 1 FROM signal WHERE cik = ? AND module_id = ? AND signal = 'filing_status' AND "
+        "as_of = ? AND value_text = ?", (rec.cik, MODULE, as_of, rec.status),
+    ).fetchone()  # fmt: skip
+    if row is not None:  # a "missing" row (no filed report to cite) removes nothing
+        signal_rows.supersede(engine, rec.cik, "filing_status", as_of, today, dropped,
+                              ticker=ticker)  # fmt: skip
 
 
 def run_local_part(
@@ -340,6 +384,7 @@ def run_local_part(
     counts = {"current": 0, "stale": 0, "overdue": 0, "none": 0}
     p1b = {"companies": 0, "split": 0, "scored": 0, "removed": 0, "peer_sets": 0}
     alerts = []
+    dropped: list[str] = []
     cache: dict = {}  # peers recur across peer sets: read their facts once per pass
     covered = set(companies.values())
     for ticker, cik in sorted(companies.items()):
@@ -357,12 +402,18 @@ def run_local_part(
                                   f"{rec.status}): {', '.join(rec.withdrawn)}")  # fmt: skip
             engine.execute("BEGIN")
             try:
-                share_signals(engine, cik, ticker, now.date().isoformat())
+                day = now.date().isoformat()
+                gone: list[str] = []
+                if rec is not None:
+                    _supersede_status(engine, rec, ticker, day, gone)
+                share_signals(engine, cik, ticker, day, gone)
                 engine.execute("COMMIT")
+                dropped += gone
             except Exception:
                 engine.execute("ROLLBACK")
                 raise
             got = part1b(engine, corpus, cik, ticker, now, peer_cache=cache, covered=covered)
+            dropped += got.dropped
             p1b["companies"] += 1
             p1b["peer_sets"] += bool(got.peers and got.peers.confirmed)
             p1b["split"] += sum(1 for y in got.capex.years if y.maintenance is not None)
@@ -392,10 +443,12 @@ def run_local_part(
         summary += (f"; stages computed for {len(sp.results)} companies, {opened} stage item(s) "
                     f"opened")  # fmt: skip
         lines += sp.errors
+        dropped += sp.dropped
     except Exception as e:  # the stage pass must not stop the step
         if engine.in_transaction:
             engine.execute("ROLLBACK")
         lines.append(f"  stage pass: error — {type(e).__name__}: {e}")
+    lines += signal_rows.lines(dropped)
     lines += _part3_local(engine, corpus, companies, now)
     lines.insert(0, summary)
     lines[1:1] = alerts

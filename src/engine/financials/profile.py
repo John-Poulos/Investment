@@ -72,6 +72,7 @@ class StagePass:
     opened: dict[str, str] = field(default_factory=dict)  # ticker → queue outcome
     excluded: dict[str, str] = field(default_factory=dict)  # ticker → why
     errors: list[str] = field(default_factory=list)
+    dropped: list[str] = field(default_factory=list)  # later-dated signal rows removed
 
 
 def stage_pass(
@@ -90,7 +91,7 @@ def stage_pass(
                 out.excluded[ticker] = how
                 engine.execute("BEGIN")
                 try:
-                    stage.stage_signal(engine, cik, ticker, today, tag, how)
+                    stage.stage_signal(engine, cik, ticker, today, tag, how, out.dropped)
                     engine.execute("COMMIT")
                 except Exception:
                     engine.execute("ROLLBACK")
@@ -129,7 +130,8 @@ def stage_pass(
                         engine.execute("UPDATE company_stage SET item_id = ? WHERE cik = ? AND "
                                        "period_end = ? AND item_id IS NULL",
                                        (pr[0], cik, r.period_end))  # fmt: skip
-                stage.stage_signal(engine, cik, ticker, today, tag, how if tag else "")
+                stage.stage_signal(engine, cik, ticker, today, tag, how if tag else "",
+                                   out.dropped)  # fmt: skip
                 engine.execute("COMMIT")
             except Exception:
                 engine.execute("ROLLBACK")

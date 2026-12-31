@@ -96,6 +96,14 @@ def at(points: dict[str, AsOfPoint], end: str) -> AsOfPoint | None:
     return next((p for e, p in points.items() if near(e, end)), None)
 
 
+def year_before(ends: list[str], end: str, back: int = 1) -> str | None:
+    """The fiscal year end `back` years before `end`, by date (D-M04-112): a year that is not
+    stored gives None, never the next older one. 52/53-week years stay inside the window."""
+    lo, hi = 350 + 365 * (back - 1), 380 + 365 * (back - 1)
+    d = date.fromisoformat(end)
+    return next((e for e in ends if lo <= (d - date.fromisoformat(e)).days <= hi), None)
+
+
 def is_fy_end(end: str, fye: str | None) -> bool:
     """The date lies within ten days of the company's fiscal year end (Amazon's 10-Qs carry
     trailing-twelve-month cash flows that look like fiscal years, D-M02-34 (3)). Unknown
@@ -349,6 +357,9 @@ def _greenwald(
     prior years) × (revenue_t − revenue_t−1)."""
     if t < GREENWALD_YEARS:
         return None, f"needs {GREENWALD_YEARS} prior years"
+    for i in range(t - GREENWALD_YEARS + 1, t + 1):
+        if year_before(ends, ends[i]) != ends[i - 1]:
+            return None, f"missing fiscal year before {ends[i]}"
     ratios = []
     for e in ends[t - GREENWALD_YEARS : t]:
         r, p = at(revenue, e), at(ppe, e)
@@ -442,7 +453,7 @@ def capex_view(
                 (y.total.value - y.maintenance) if y.total and y.maintenance is not None else None
             )
             y.method = RUNG_METHOD[rung] + (" (capped)" if y.total and base > y.total.value else "")
-        if rung == "depreciation" and i > 0:
+        if rung == "depreciation" and i > 0 and year_before([years[i - 1].end], y.end):
             prev = years[i - 1]
             g_now, g_prev = at(ppe_gross, y.end), at(ppe_gross, prev.end)
             if (

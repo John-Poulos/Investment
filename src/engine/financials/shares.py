@@ -125,6 +125,15 @@ def split_note(engine: sqlite3.Connection, cik: str, day: str) -> tuple[float, s
     return 1.0, ""
 
 
+def restated_note(
+    engine: sqlite3.Connection, cik: str, end: str, filed: str | None
+) -> tuple[float, str]:
+    """`split_note` for a count in financial statements: a filing made after a split already
+    states every period on the new basis, so only later splits apply (D-M04-117). Cover
+    counts are actual counts on their own date and use `split_note`."""
+    return split_note(engine, cik, max(end, filed or end))
+
+
 # --- Cover counts ------------------------------------------------------------------------
 
 
@@ -232,7 +241,7 @@ def basic_fallback(engine: sqlite3.Connection, cik: str, period_end: str) -> Sha
     if not rows:
         return None
     r = max(rows, key=lambda x: x.ptype == "Q")
-    factor, note = split_note(engine, cik, r.end)
+    factor, note = restated_note(engine, cik, r.end, r.latest.filed)
     return ShareValue(
         "shares_cover", r.end, float(r.latest.value) * factor, r.ptype, r.start, r.method,
         r.latest.accession, r.first.filed, r.latest.filed,
@@ -253,7 +262,7 @@ def series_values(
             continue
         value, note = float(r.latest.value), ""
         if r.unit == "shares":
-            factor, note = split_note(engine, norm, r.end)
+            factor, note = restated_note(engine, norm, r.end, r.latest.filed)
             value *= factor
         out.append(ShareValue(concept, r.end, value, r.ptype, r.start, r.method,
                               r.latest.accession, r.first.filed, r.latest.filed, note))  # fmt: skip
