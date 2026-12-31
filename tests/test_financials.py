@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from engine import m01_rules
 from engine.financials import shares, status, step
 from engine.refresh import IndexEntry, facts_due
 from engine.sec import cover
@@ -448,6 +449,26 @@ def test_local_pass_writes_status_rows_and_signals(dbs):
     cov = engine.execute("SELECT * FROM signal WHERE signal = 'shares_cover'").fetchall()
     assert cov[0]["value"] == 267_014_064 and "info (weight 0)" in cov[0]["method"]
     assert engine.execute("SELECT count(*) FROM filing_status").fetchone()[0] == 9
+
+
+def test_a_report_ingested_after_its_due_date_replaces_the_overdue_row(dbs):
+    """AUD-14: filed on time, stored late; the overdue row dated on the due date must go."""
+    engine, _ = dbs
+    invitae(engine)
+    run = datetime(2024, 3, 20, tzinfo=UTC)
+    step.run_local_part(engine, None, {"NVTA": NVTA}, run)
+    assert m01_rules.read_m04(engine, NVTA).filing.text == "overdue"
+    filing(engine, NVTA, "K23", "10-K", "2024-03-14", "2023-12-31")
+    lines = step.run_local_part(engine, None, {"NVTA": NVTA}, run)
+    row = m01_rules.read_m04(engine, NVTA).filing
+    assert (row.text, row.as_of) == ("current", "2024-03-14")
+    assert any("filing_status overdue dated 2024-03-15 removed" in x for x in lines)
+    # an extended due date can fall after the next quarter's end: `stale` is then dated earlier
+    write_signal(engine, cik=NVTA, module_id="M04", signal="filing_status", as_of="2024-04-15",
+                 value_text="overdue", method="m", sources=[Source("a", "2024-03-14")])  # fmt: skip
+    step.run_local_part(engine, None, {"NVTA": NVTA}, datetime(2024, 4, 20, tzinfo=UTC))
+    row = m01_rules.read_m04(engine, NVTA).filing
+    assert (row.text, row.as_of) == ("stale", "2024-03-30")
 
 
 # --- Facts sync trigger (SB.11) ----------------------------------------------------------------

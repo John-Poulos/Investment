@@ -18,10 +18,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from engine.financials import events, filings, queue, ratings, restate
+from engine.financials import events, filings, queue, ratings, restate, signal_rows
 from engine.financials.profile import full_scope
 from engine.sec.client import SecClient, iso
-from engine.signals import Source, write_signal
+from engine.signals import Source
 
 MODULE = "M04"
 NEW_DAYS = 30
@@ -40,6 +40,7 @@ class CompanyFlags:
     restatement: str = ""
     non_reliance: str = ""
     restate_delta: str = ""
+    dropped: list[str] = field(default_factory=list)  # later-dated signal rows removed
     error: str = ""
 
 
@@ -65,6 +66,7 @@ def write_flag_signals(
     cik: str,
     ticker: str | None,
     now: datetime,
+    dropped: list[str] | None = None,
 ) -> tuple[str, str, str]:
     """`restatement`, `non_reliance` (all timeframes) and `restate_delta` (ST info).
     Caller owns the transaction. Returns the three states."""
@@ -73,7 +75,8 @@ def write_flag_signals(
     latest = _latest_periodic(engine, cik)
     base_src = [Source(latest["accession"], latest["filed"], "A", latest["form"])] if latest else []
     base_date = latest["filed"] if latest else today.isoformat()
-    common = dict(engine=engine, cik=cik, ticker=ticker, module_id=MODULE)
+    common = dict(engine=engine, cik=cik, ticker=ticker, module_id=MODULE, today=today.isoformat(),
+                  dropped=dropped)  # fmt: skip
 
     # restatement (D-M04-15)
     found: dict[str, list[tuple[str, str, str]]] = {
@@ -121,7 +124,7 @@ def write_flag_signals(
         f"{len(found['escalated'])}"
     )
     if srcs:
-        write_signal(
+        signal_rows.write(
             **common,
             signal="restatement",
             as_of=max(s.date for s in srcs),
@@ -130,7 +133,7 @@ def write_flag_signals(
             sources=srcs,
         )
     elif base_src:
-        write_signal(
+        signal_rows.write(
             **common,
             signal="restatement",
             as_of=base_date,
@@ -139,7 +142,7 @@ def write_flag_signals(
             sources=base_src,
         )
     else:
-        write_signal(
+        signal_rows.write(
             **common,
             signal="restatement",
             as_of=base_date,
@@ -150,7 +153,7 @@ def write_flag_signals(
     # non_reliance (D-M04-21)
     nr = restate.non_reliance(engine, cik)
     if nr is not None:
-        write_signal(
+        signal_rows.write(
             **common,
             signal="non_reliance",
             as_of=nr.filed,
@@ -160,7 +163,7 @@ def write_flag_signals(
         )
         nr_state = "open"
     elif base_src:
-        write_signal(
+        signal_rows.write(
             **common,
             signal="non_reliance",
             as_of=base_date,
@@ -170,7 +173,7 @@ def write_flag_signals(
         )
         nr_state = "none"
     else:
-        write_signal(
+        signal_rows.write(
             **common,
             signal="non_reliance",
             as_of=base_date,
@@ -203,7 +206,7 @@ def write_flag_signals(
         for r in (open_review or watch or rows)
     ]
     if dsrc:
-        write_signal(
+        signal_rows.write(
             **common,
             signal="restate_delta",
             as_of=max(s.date for s in dsrc),
@@ -214,7 +217,7 @@ def write_flag_signals(
             info=("ST",),
         )
     elif base_src:
-        write_signal(
+        signal_rows.write(
             **common,
             signal="restate_delta",
             as_of=base_date,
@@ -224,7 +227,7 @@ def write_flag_signals(
             info=("ST",),
         )
     else:
-        write_signal(
+        signal_rows.write(
             **common,
             signal="restate_delta",
             as_of=base_date,
@@ -270,7 +273,7 @@ def company_flags(
         engine, ratings.store, engine, cik, ticker, cf.ratings, now, queue_items=queue_items
     )
     cf.restatement, cf.non_reliance, cf.restate_delta = _tx(
-        engine, write_flag_signals, engine, corpus, cik, ticker, now
+        engine, write_flag_signals, engine, corpus, cik, ticker, now, cf.dropped
     )
     return cf
 
@@ -336,6 +339,7 @@ def local_lines(fp: FlagsPass) -> list[str]:
         f"(3 years), {rat} rating sentences; {fp.flushed} overflow item(s) flushed"
     ]
     lines += [f"  {c.ticker}: error — {c.error}" for c in fp.companies.values() if c.error]
+    lines += signal_rows.lines([d for c in fp.companies.values() for d in c.dropped])
     if fp.alerts:
         lines.append("  M04 filing events new this run (alerts, D-M04-77):")
         lines += [f"    {a}" for a in fp.alerts]

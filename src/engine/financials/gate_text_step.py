@@ -30,10 +30,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from engine.financials import gate, gate_text, models, queue
+from engine.financials import gate, gate_text, models, queue, signal_rows
 from engine.financials.profile import full_scope
 from engine.sec.client import iso
-from engine.signals import Source, write_signal
+from engine.signals import Source
 
 MODULE = "M04"
 SIGNALS = ("gc_language", "covenant_status")
@@ -54,6 +54,7 @@ class CompanyText:
     held: list[str] = field(default_factory=list)  # kinds a tracked name would open
     withdrawn: int = 0
     signals: dict[str, str] = field(default_factory=dict)  # signal → value_text or missing
+    dropped: list[str] = field(default_factory=list)  # later-dated signal rows removed
     error: str = ""
 
 
@@ -100,13 +101,16 @@ def write_signals(engine: sqlite3.Connection, ct: CompanyText, today: str) -> in
     n = 0
     tg = ct.tg
     cur = tg.current if tg else None
-    common = dict(engine=engine, cik=ct.cik, ticker=ct.ticker, module_id=MODULE)
+    common = dict(engine=engine, cik=ct.cik, ticker=ct.ticker, module_id=MODULE, today=today,
+                  dropped=ct.dropped)  # fmt: skip
     for family, sig in gate_text.SIGNAL_OF_FAMILY.items():
         if cur is None or not cur.accessions:
             why = "no stored periodic text"
             if ct.scan and ct.scan.no_text:
                 why += f" ({len(ct.scan.no_text)} periodic filing(s) without stored text)"
-            n += write_signal(**common, signal=sig, as_of=today, method="D-M04-34", missing=why)
+            n += signal_rows.write(
+                **common, signal=sig, as_of=today, method="D-M04-34", missing=why
+            )
             ct.signals[sig] = f"missing: {why}"
             continue
         rep = cur.report or {}
@@ -120,7 +124,7 @@ def write_signals(engine: sqlite3.Connection, ct: CompanyText, today: str) -> in
         if best is None:
             acc = rep.get("accession") or sorted(cur.accessions)[-1]
             filed = rep.get("filed") or today
-            n += write_signal(
+            n += signal_rows.write(
                 **common,
                 signal=sig,
                 as_of=filed,
@@ -146,7 +150,7 @@ def write_signals(engine: sqlite3.Connection, ct: CompanyText, today: str) -> in
             + (f"; other classes in the report: {', '.join(others)}" if others else "")
             + f"; {rep_text}; D-M04-34"
         )
-        n += write_signal(
+        n += signal_rows.write(
             **common,
             signal=sig,
             as_of=best["filed"],
@@ -372,6 +376,7 @@ def local_lines(tp: TextPass) -> list[str]:
         f"{tp.flushed} overflow item(s) flushed"
     ]
     lines += [f"  {c.ticker}: error — {c.error}" for c in tp.companies.values() if c.error]
+    lines += signal_rows.lines([d for c in tp.companies.values() for d in c.dropped])
     if tp.alerts:
         lines.append("  M04 text alerts new this run (m04_gate_fail):")
         lines += [f"    {a}" for a in tp.alerts]

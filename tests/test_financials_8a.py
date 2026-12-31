@@ -16,6 +16,7 @@ import pytest
 
 from engine.financials import cvd, cvd_step, health, market_share, models
 from engine.sec.xbrl_facts import store_facts
+from engine.signals import Source, latest_signal, write_signal
 from tests.conftest import FIXTURES
 
 M04 = FIXTURES / "m04"
@@ -518,6 +519,26 @@ def test_signals_are_written_for_every_timeframe_and_never_fill_zero(dbs):
     assert by[("overreaction_gap", "MY")]["method"].startswith("missing: deferred (MVP, D31)")
     assert by[("market_share_chg_pp", "MY")]["method"].startswith("missing: no share data")
     assert "M01: rule 3 tranches: allowed" in by[("cvd_state", "MY")]["method"]
+
+
+def test_a_cvd_state_that_ended_is_not_read_as_the_newest(dbs):
+    """AUD-14: the state, its confidence and coverage of a finished episode carry a later date
+    than the row computed now; they go, and nothing is lost when the pass has no reading."""
+    engine, _ = dbs
+    micron(engine)
+    now = datetime(2022, 9, 26, 12, tzinfo=UTC)
+    src = [Source("a", "2022-09-20")]
+    for sig, kw in (("cvd_state", {"value_text": "STUMBLE"}), ("cvd_confidence", {"value": 1.0})):
+        write_signal(engine, cik=MU, module_id="M04", signal=sig, as_of="2022-09-20", method="m",
+                     sources=src, **kw)  # fmt: skip
+    cp = cvd_step.cvd_pass(engine, {"MU": MU}, now, mf=MF)
+    c = cp.companies["MU"].c
+    assert c.state == "NO_SLOWDOWN" and c.latest_filed < "2022-09-20"
+    assert latest_signal(engine, MU, "M04", "cvd_state")["value_text"] == "NO_SLOWDOWN"
+    assert latest_signal(engine, MU, "M04", "cvd_confidence")["method"].startswith(
+        "missing: not active"
+    )
+    assert "MU: cvd_state STUMBLE dated 2022-09-20 removed" in "\n".join(cvd_step.local_lines(cp))
 
 
 def test_excluded_tag_writes_not_applicable_rows(dbs):

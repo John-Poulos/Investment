@@ -15,8 +15,19 @@ from pathlib import Path
 
 import pytest
 
-from engine.financials import debt, distress, gate, gate_step, gate_view, models, queue
+from engine import m01_rules
+from engine.financials import (
+    debt,
+    distress,
+    gate,
+    gate_step,
+    gate_view,
+    models,
+    queue,
+    signal_rows,
+)
 from engine.sec.xbrl_facts import store_concept
+from engine.signals import Source, write_signal
 from tests.conftest import FIXTURES, FakeTransport, ok
 
 M04 = FIXTURES / "m04"
@@ -951,3 +962,64 @@ def test_gate_summary_says_already_proposed_and_lists_open_items(dbs, make_clien
     assert "m04_gate_fail already proposed by an earlier run 1" in text and "suppressed" not in text
     assert "Open Part 4a items: 1" in text and "m04_gate_fail RIVN (item 1" in text
     assert "12-month test passes; + 4 × burn warns" in text
+
+
+# --- Signal rows of a resolved state (audit fix AUD-14, D-M04-110) -------------------------------
+
+
+def _m04_event(engine, cik, acc, filed, state):
+    engine.execute(
+        "INSERT INTO m04_event (accession, item, cik, form, filed, class, base_state, state, review, "
+        "clears_when, note, first_seen_at, computed_at) VALUES (?, '3.01', ?, '8-K', ?, 'delisting', "
+        "'fail', ?, 1, '', '', 'n', 'n')",
+        (acc, cik, filed, state),
+    )
+
+
+def test_a_resolved_delisting_no_longer_holds_the_gate_at_fail(dbs):
+    engine, _ = dbs
+    z_company(engine, INTC, "INTC", 20, self_funding=False)
+    quarter(engine, INTC, "2025-07-01", "2025-09-30", "2025-10-29", 2400, 700)
+    quarter(engine, INTC, "2025-10-01", "2025-12-31", "2026-02-10", 1600, 900, form="10-K")
+    filed = engine.execute("SELECT max(filed) FROM fact WHERE cik = ?", (INTC,)).fetchone()[0]
+    assert filed < "2026-09-20" < TODAY
+    _m04_event(engine, INTC, "0000050863-26-000900", "2026-09-20", "fail")
+    first = gate_step.company_gate(engine, "INTC", INTC, NOW, mf=MF)
+    row = m01_rules.read_m04(engine, INTC).gate
+    assert first.gate.state == "fail" and (row.text, row.as_of) == ("fail", "2026-09-20")
+    for cik, day, state in ((INTC, "2026-01-02", "warn"), (BA, "2026-10-01", "fail")):
+        write_signal(  # an older row and another company's row are history: they stay
+            engine, cik=cik, module_id="M04", signal="survival_gate", as_of=day, value_text=state,
+            method="m", sources=[Source("a", day)],
+        )  # fmt: skip
+    engine.execute("UPDATE m04_event SET state = 'resolved'")
+    gp = gate_step.gate_pass(engine, {"INTC": INTC}, NOW, mf=MF)
+    row = m01_rules.read_m04(engine, INTC).gate
+    assert row.text == gp.companies["INTC"].gate.state != "fail" and row.as_of == filed
+    left = engine.execute(
+        "SELECT cik, as_of FROM signal WHERE signal = 'survival_gate' AND timeframe = 'MY' "
+        "ORDER BY cik, as_of"
+    ).fetchall()
+    assert [tuple(r) for r in left] == [
+        (BA, "2026-10-01"), (INTC, "2026-01-02"), (INTC, filed)]  # fmt: skip
+    report = "\n".join(gate_step.local_lines(gp))
+    assert "INTC: survival_gate fail dated 2026-09-20 removed" in report
+
+
+def test_missing_inputs_and_a_run_for_a_past_day_remove_nothing(dbs):
+    engine, _ = dbs
+    src = [Source("a", "2026-05-01")]
+    kw = dict(cik=RIVN, ticker="RIVN", module_id="M04", signal="survival_gate", method="m")
+    signal_rows.write(engine, **kw, as_of="2026-08-01", value_text="fail", sources=src)
+    gone: list[str] = []
+    signal_rows.write(
+        engine, **kw, as_of="2026-05-01", missing="no cash", today=TODAY, dropped=gone
+    )
+    signal_rows.write(engine, **kw, as_of="2026-05-01", value_text="incomplete", sources=src,
+                      today=TODAY, dropped=gone, settled=False)  # fmt: skip
+    signal_rows.write(engine, **kw, as_of="2026-05-01", value_text="pass", sources=src,
+                      today="2026-06-01", dropped=gone)  # fmt: skip
+    assert gone == [] and m01_rules.read_m04(engine, RIVN).gate.text == "fail"
+    signal_rows.write(engine, **kw, as_of="2026-05-01", value_text="pass", sources=src, today=TODAY,
+                      dropped=gone)  # fmt: skip
+    assert len(gone) == 1 and m01_rules.read_m04(engine, RIVN).gate.text == "pass"
