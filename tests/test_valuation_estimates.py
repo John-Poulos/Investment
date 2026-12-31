@@ -150,10 +150,12 @@ def test_sign_change_small_base_count_below_3_and_null_counts():
         for r in reply.rows
     ]  # fmt: skip
     h1, h2 = estimates.horizon("FY1", rows[0], P), estimates.horizon("FY2", rows[1], P)
-    assert h1.rev30.value is None and h1.rev30.text == "not_meaningful" and h1.nm30 == "sign change"
+    assert (
+        h1.rev30.value is None and h1.rev30.text == "not_meaningful" and h1.note30 == "sign change"
+    )
     assert estimates.band(h1.rev30, P) == "not_meaningful"
     assert h1.dispersion.text == "not computed (count 2 < 3)" and h1.breadth30.value == 1.0
-    assert h2.rev30.text == "not_meaningful" and "below $0.10" in h2.nm30
+    assert h2.rev30.text == "not_meaningful" and "below $0.10" in h2.note30
     assert h2.breadth30.missing.startswith("vendor revision counts null")  # never 0
     assert "missing (vendor revision counts null" in h2.text()
     assert rows[1].v["revenue_count"] is None

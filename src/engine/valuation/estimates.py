@@ -16,8 +16,10 @@ D-M08-6 (budget), D-M08-14 (mapping and snapshot use), D-M08-15 (flat band), rul
   known then), at most 28 days old. FY1 / FY2 are mapped by the vendor's period-end `date`,
   not its label: FY1 = the first fiscal-year row ending after the newest fiscal year the
   company has reported by the date (else after the date), FY2 the next (MU, NVDA, MSFT are
-  off-calendar). A vendor label that disagrees is named.
-- **Revisions** (R15): (average ÷ average N days ago − 1) for N = 30, 90; `not_meaningful`
+  off-calendar). A vendor label that disagrees is named. A row ending within
+  `SAME_YEAR_DAYS` of the reported year end is that year (52/53-week filers, D-M08-21).
+- **Revisions** (R15): (average − average N days ago) ÷ |average N days ago| for N = 30, 90,
+  so + is always a higher estimate, on a negative base too (D-M08-19); `not_meaningful`
   when either |average| < $0.10 or the sign changes; breadth = (up − down) ÷ count over 30
   days (null counts → missing); dispersion = (high − low) ÷ |average| only when count ≥ 3
   (range-based: the vendor gives no standard deviation).
@@ -29,7 +31,7 @@ import json
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from engine.calls.alpha_vantage import ESTIMATES_BUDGET, AlphaVantageClient
 from engine.financials import models as models_mod
@@ -37,6 +39,7 @@ from engine.sec.client import iso
 from engine.sec.results import Failed
 from engine.signals import Source
 from engine.technicals.bars import eastern_today
+from engine.themes import tiers
 from engine.valuation.params import Params
 
 STATE = "m08_estimates:"
@@ -62,6 +65,11 @@ COLUMNS = tuple(FIELDS.values())
 KNOWN = frozenset({"date", "horizon", *FIELDS})
 GRADE = "B"  # third-party data (D14)
 NM = "not_meaningful"
+# the vendor dates a fiscal year at a month end; a 52/53-week year ends up to a week away
+# (Apple 2026-09-26 vs 2026-09-30), the next year a year away
+SAME_YEAR_DAYS = 15
+NOT_REQUESTED = "not requested (tracked tier: estimates cover core and promoted names)"
+NEGATIVE_BASE = "negative EPS base: + = smaller expected loss, − = larger"
 
 
 def num(v: object) -> float | None:
@@ -346,24 +354,26 @@ class Figure:
 
 
 def revision(now: float | None, then: float | None, min_abs: float) -> Figure:
-    """(now ÷ then − 1) in percent; n/m on a small base or a sign change (rule 7)."""
+    """(now − then) ÷ |then| in percent, so + is always a higher estimate (now ÷ then − 1
+    inverts on a negative base, AUD-5); n/m on a small base or a sign change (rule 7)."""
     if now is None or then is None:
         return Figure(missing="vendor average not stated")
     if abs(now) < min_abs or abs(then) < min_abs:
         return Figure(text=NM, missing="")
     if (now > 0) != (then > 0):
         return Figure(text=NM)
-    return Figure(value=(now / then - 1) * 100)
+    return Figure(value=(now - then) / abs(then) * 100)
 
 
-def nm_reason(now: float | None, then: float | None, min_abs: float) -> str:
+def rev_note(now: float | None, then: float | None, min_abs: float) -> str:
+    """Why a revision is not meaningful, or that its base is negative; "" otherwise."""
     if now is None or then is None:
         return ""
     if abs(now) < min_abs or abs(then) < min_abs:
         return f"|average| below ${min_abs:.2f}"
     if (now > 0) != (then > 0):
         return "sign change"
-    return ""
+    return NEGATIVE_BASE if then < 0 else ""
 
 
 @dataclass
@@ -375,8 +385,8 @@ class Horizon:
     breadth30: Figure
     dispersion: Figure
     count: float | None
-    nm30: str = ""
-    nm90: str = ""
+    note30: str = ""
+    note90: str = ""
 
     @property
     def avg(self) -> float | None:
@@ -387,8 +397,8 @@ class Horizon:
         bits = [
             f"{self.name} {r.period_end} ('{r.horizon}'): avg EPS "
             + (f"{self.avg:.4f}" if self.avg is not None else "not stated"),
-            "30-day revision " + self.rev30.shown() + (f" [{self.nm30}]" if self.nm30 else ""),
-            "90-day revision " + self.rev90.shown() + (f" [{self.nm90}]" if self.nm90 else ""),
+            "30-day revision " + self.rev30.shown() + (f" [{self.note30}]" if self.note30 else ""),
+            "90-day revision " + self.rev90.shown() + (f" [{self.note90}]" if self.note90 else ""),
             "breadth 30 d " + self.breadth30.shown("ratio"),
             "dispersion " + self.dispersion.shown(digits=1).lstrip("+"),
             "count " + (f"{self.count:g}" if self.count is not None else "not stated (missing)"),
@@ -425,8 +435,8 @@ def horizon(name: str, row: EstRow, p: Params) -> Horizon:
         breadth,
         disp,
         count,
-        nm_reason(avg, v["eps_avg_30d"], p.min_abs_eps),
-        nm_reason(avg, v["eps_avg_90d"], p.min_abs_eps),
+        rev_note(avg, v["eps_avg_30d"], p.min_abs_eps),
+        rev_note(avg, v["eps_avg_90d"], p.min_abs_eps),
     )
 
 
@@ -455,7 +465,10 @@ def fiscal_years(
 ) -> tuple[EstRow | None, EstRow | None, str]:
     """(FY1, FY2, note) mapped by the vendor's period-end dates (D-M08-14)."""
     years = sorted((r for r in snap.rows if r.is_year), key=lambda r: r.period_end)
-    after = reported_fy_end or day
+    after = day
+    if reported_fy_end:  # the reported year's own row may be dated a few days later (AUD-29)
+        d = date.fromisoformat(reported_fy_end) + timedelta(days=SAME_YEAR_DAYS)
+        after = d.isoformat()
     ahead = [r for r in years if r.period_end > after]
     fy1 = ahead[0] if ahead else None
     fy2 = ahead[1] if len(ahead) > 1 else None
@@ -496,6 +509,10 @@ def reading(
                 f"no estimate snapshot: no coverage ({last.get('detail', '')}, asked "
                 f"{last['at'][:10]})"
             )
+        if not first and last is None:
+            m = tiers.member(engine, cik)
+            if m is not None and m.tier == "tracked":
+                why = f"no estimate snapshot: {NOT_REQUESTED}"
         return Reading(None, missing=why)
     age = (date.fromisoformat(upto) - date.fromisoformat(snap.snapshot_date)).days
     if age > p.snapshot_max_age_days:

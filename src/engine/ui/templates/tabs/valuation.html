@@ -71,7 +71,7 @@
   {% endfor %}
 </table>
 </div>
-<p class="note">FY1 and FY2 are mapped by the vendor's period-end date after the newest fiscal year the company has reported (off-calendar years: MU, NVDA, MSFT). Revision = average ÷ average N days ago − 1; n/m when |average| &lt; $0.10 or the sign changes. Breadth = (up − down) ÷ count over 30 days. Dispersion = (high − low) ÷ |average| with ≥ 3 analysts (range-based; the vendor gives no standard deviation). Consensus walks down to beatable levels before reports (S-new-M08-16).</p>
+<p class="note">FY1 and FY2 are mapped by the vendor's period-end date after the newest fiscal year the company has reported (off-calendar years: MU, NVDA, MSFT). Revision = (average − average N days ago) ÷ |average N days ago|, so + is a higher estimate and, on a negative base, a smaller expected loss; n/m when |average| &lt; $0.10 or the sign changes. Breadth = (up − down) ÷ count over 30 days. Dispersion = (high − low) ÷ |average| with ≥ 3 analysts (range-based; the vendor gives no standard deviation). Consensus walks down to beatable levels before reports (S-new-M08-16).</p>
 {% endif %}
 {% endif %}
 

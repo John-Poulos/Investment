@@ -15,6 +15,10 @@ own-history quarter-ends (first-filed values, D-M08-2) and the peers.
   ("EV ex operating leases"). Cash untagged at that balance sheet, or debt tagged earlier
   but not there → every EV row "missing: EV incomplete (<component>)". A company that never
   tagged debt, preferred or a noncontrolling interest reads none, named (D-M04-90; D-M08-12).
+  Preferred includes preferred held as temporary equity; preferred known to be outstanding
+  without a carrying value → EV incomplete (`_preferred`, D-M08-22).
+- Net income above operating income for the same 12 months labels the P/E "non-operating
+  earnings" (D-M08-20); the headline routing does not read the label.
 - A denominator ≤ 0 (or EV ≤ 0) → `not_meaningful`, no value (D-SRCH-15). Missing stays
   missing, never zero (D-M04-9).
 - A recast input (latest value ≠ first-filed value) flags a series break in the detail
@@ -30,7 +34,7 @@ from engine.financials import nep as nep_mod
 from engine.financials.debt import Book, Points
 from engine.financials.debt import _at as near_point
 from engine.sec.asof import AsOfPoint
-from engine.sec.xbrl_facts import ALL_CONCEPTS
+from engine.sec.xbrl_facts import ALL_CONCEPTS, Concept
 from engine.signals import Source
 
 MODULE = "M08"
@@ -62,6 +66,36 @@ UNITS[FWD] = "x"
 ROW_KEYS = (STANDARD_KEYS[0], FWD, *STANDARD_KEYS[1:])  # every standard row, display order
 NM = "not_meaningful"
 FAIR_VALUE = "fair_value_earnings"
+
+
+def _tags(*names: str) -> tuple[tuple[str, str], ...]:
+    return tuple(("us-gaap", n) for n in names)
+
+
+# Preferred outside permanent equity (AUD-31), read from stored `fact`: no parser bump
+PREF_TEMP = Concept(
+    "preferred_temporary_equity",
+    _tags(
+        "TemporaryEquityCarryingAmountAttributableToParent",
+        "TemporaryEquityCarryingAmountIncludingPortionAttributableToNoncontrollingInterests",
+    ),
+    "currency",
+    "instant",
+)
+# evidence that preferred is outstanding, never an amount for EV
+PREF_SHARES = Concept(
+    "preferred_shares_outstanding", _tags("PreferredStockSharesOutstanding"), "shares", "instant"
+)
+PREF_DIVIDENDS = Concept(
+    "preferred_dividends",
+    _tags(
+        "PreferredStockDividendsIncomeStatementImpact",
+        "DividendsPreferredStock",
+        "DividendsPreferredStockCash",
+    ),
+    "currency",
+    "flow",
+)
 
 
 def money(v: float | None) -> str:
@@ -109,11 +143,16 @@ class Snapshot:
     twelve: str = ""  # the 12-month period the flows come from
     nep: nep_mod.NEP | None = None
     breaks: list[str] = field(default_factory=list)
+    nonop: str = ""  # "non-operating earnings: …" when net income exceeds operating income
     measures: dict[str, Measure] = field(default_factory=dict)
     missing: str = ""  # every row missing for this reason (no close, fund, shell)
 
     def m(self, key: str) -> Measure:
         return self.measures[key]
+
+
+def _days(a: str, b: str) -> int:
+    return (date.fromisoformat(b) - date.fromisoformat(a)).days
 
 
 def _src(p: AsOfPoint, what: str) -> Source:
@@ -202,6 +241,50 @@ def tags_checked(concept: str) -> str:
     return ", ".join(f"{t}:{g}" for t, g in ALL_CONCEPTS[concept].tags)
 
 
+def _preferred(pts: Points, end: str) -> tuple[float, str, str, str, list[Source]]:
+    """(value, EV text, note, missing component, sources) of preferred at `end`.
+
+    `PreferredStockValue` plus temporary equity (Strategy tags the first as 0 and holds its
+    series in the second). Temporary equity can also be redeemable common, which the cover
+    count already holds: it is added only when a preferred tag shows preferred outstanding,
+    else named. Preferred outstanding with no carrying value is unknown, not zero."""
+    perm = _latest_instant(pts, "preferred_value", end)
+    temp = _latest_instant(pts, PREF_TEMP, end)
+    shares = _latest_instant(pts, PREF_SHARES, end)
+    div = near_point(pts(PREF_DIVIDENDS, "Q"), end) or near_point(pts(PREF_DIVIDENDS, "FY"), end)
+    pv = float(perm.value) if perm is not None else 0.0
+    tv = float(temp.value) if temp is not None else 0.0
+    out = shares is not None and float(shares.value) > 0
+    paid = div is not None and float(div.value) > 0
+    srcs = [_src(perm, "preferred")] if perm is not None else []
+    if tv > 0 and (pv > 0 or out or paid):
+        srcs.append(_src(temp, "preferred (temporary equity)"))
+        text = f"+ preferred {money(tv)} (temporary equity)"
+        return pv + tv, (f"+ preferred {money(pv)} " if pv else "") + text, "", "", srcs
+    # a carrying value tagged as zero answers for dividends paid before a redemption
+    if pv == 0 and (out or (paid and temp is None)):
+        why = (
+            f"{float(shares.value):,.0f} preferred shares outstanding"
+            if out
+            else f"dividends on preferred {money(float(div.value))} in the period to {div.end}"
+        )
+        return 0.0, "", "", f"preferred ({why}, no carrying value tagged at {end})", srcs
+    note = ""
+    if tv > 0:
+        note = (
+            f"temporary equity {money(tv)} not added (no preferred tag: it may be redeemable "
+            "common)"
+        )
+    if perm is not None:
+        return pv, f"+ preferred {money(pv)}", note, "", srcs
+    none = (
+        "preferred none tagged"
+        if not pts("preferred_value", "I")
+        else f"preferred not at {end} (taken as none, named)"
+    )
+    return 0.0, "", none + (f"; {note}" if note else ""), "", srcs
+
+
 def _ev(pts: Points, book: Book, cap: float, end: str) -> tuple[float | None, str, str, list]:
     """(EV, text, missing component, sources) at balance-sheet date `end`."""
     dp = book.point(end)
@@ -227,20 +310,23 @@ def _ev(pts: Points, book: Book, cap: float, end: str) -> tuple[float | None, st
             else ""
         )
         adds.append(f"+ debt {money(debt)} ({dp.debt_text}){lease}")
-    extra = 0.0
-    for concept, what in (
-        ("preferred_value", "preferred"),
-        ("minority_interest", "noncontrolling interest"),
-    ):
-        p = _latest_instant(pts, concept, end)
-        if p is not None:
-            extra += float(p.value)
-            srcs.append(_src(p, what))
-            adds.append(f"+ {what} {money(float(p.value))}")
-        elif not pts(concept, "I"):
-            notes.append(f"{what} none tagged")
-        else:
-            notes.append(f"{what} not at {end} (taken as none, named)")
+    extra, pref_text, pref_note, pref_missing, pref_src = _preferred(pts, end)
+    srcs += pref_src
+    if pref_missing:
+        return None, "", pref_missing, srcs
+    if pref_text:
+        adds.append(pref_text)
+    if pref_note:
+        notes.append(pref_note)
+    p = _latest_instant(pts, "minority_interest", end)
+    if p is not None:
+        extra += float(p.value)
+        srcs.append(_src(p, "noncontrolling interest"))
+        adds.append(f"+ noncontrolling interest {money(float(p.value))}")
+    elif not pts("minority_interest", "I"):
+        notes.append("noncontrolling interest none tagged")
+    else:
+        notes.append(f"noncontrolling interest not at {end} (taken as none, named)")
     cash = dp.cash or 0.0
     adds.append(f"− cash and short-term investments {money(cash)}")
     ev = cap + debt + extra - cash
@@ -349,6 +435,14 @@ def snapshot(
             m.text = NM
         else:
             m.value = close.value / eps
+            op = _same_end(pts, "operating_income", ni.end)
+            if op is not None and float(ni.value) > float(op.value):
+                s.nonop = (
+                    f"non-operating earnings: net income {money(float(ni.value))} exceeds "
+                    f"operating income {money(float(op.value))} for the 12 months to {ni.end}, so "
+                    "gains or tax benefits outside operations lift EPS (compare EV/EBIT)"
+                )
+                m.detail += f"; {s.nonop}"
         if asset_treasury:
             m.text = FAIR_VALUE
             m.detail += "; EPS moves with bitcoin under ASU 2023-08 (D-M08-7)"
@@ -512,12 +606,21 @@ def snapshot(
     out["val_p_neps"] = m
 
     # mNAV (MSTR headline, D-M08-7): computed for any company that tags crypto fair value
+    # at the newest balance sheet only (AUD-57): an older holding is not today's
     cfv = _latest_instant(pts, "crypto_fair_value")
+    cfv_missing = "no CryptoAssetFairValue tagged"
+    ref = bs_end or _newest_flow(pts)
+    if cfv is not None and (ref is None or _days(cfv.end, ref) > 10):
+        cfv_missing = (
+            f"CryptoAssetFairValue last tagged at {cfv.end}, not at the newest balance sheet "
+            f"({ref or 'none stored'})"
+        )
+        cfv = None
     ratio(
         "mnav",
         mc,
         float(cfv.value) if cfv is not None else None,
-        "no CryptoAssetFairValue tagged",
+        cfv_missing,
         [_src(cfv, "crypto fair value")] if cfv else [],
         f"market cap {money(mc)} ÷ crypto assets at fair value "
         f"{money(float(cfv.value)) if cfv else '—'} ({cfv.end if cfv else ''}); crypto "
