@@ -11,19 +11,24 @@ carries no forward cue, and states one money figure (point or approximate; range
 bounds are not actuals). Its period: a stated quarter or fiscal year (spoken ones
 resolved backwards against the document's own quarter — "the second quarter" on a
 Q3 call is this year's Q2); a release sentence with no period word takes the release's
-reported quarter, labelled as such. Year-to-date and half-year figures are skipped.
+reported quarter, labelled as such. On a call only the prepared remarks may do so, and only
+for a plain total ("Capital expenditures were $41 billion"): past-tense verb, figure right
+after it, no period word in the sentence and none but the call's own quarter in the two
+sentences before it; the row reads "call quarter" (D-M02-67, AUD-33).
+Year-to-date and half-year figures are skipped.
 """
 
 from __future__ import annotations
 
 import re
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
 from engine.calls.transcripts import fiscal_quarter
-from engine.guidance.calls import anchor_of, call_documents, management_turns
+from engine.guidance.calls import anchor_of, call_documents, management_turns, prepared_turns
 from engine.guidance.ledger import earnings_releases
 from engine.guidance.parse import (
     _BOILERPLATE,
@@ -40,7 +45,7 @@ from engine.guidance.parse import (
 )
 from engine.guidance.sources import origin_of
 
-PARSER_VERSION = "stated-1"
+PARSER_VERSION = "stated-2"
 _PAST = re.compile(
     r"\b(?:was|were|totaled|totalled|amounted to|came in at|reached|of)\b", re.IGNORECASE
 )
@@ -69,10 +74,30 @@ _PAST_Y = re.compile(
 )
 
 
+# A call's own total for the quarter just reported, with no period word (AUD-33). Anything
+# between the capex words and the verb except an including/excluding clause, or a word in front
+# that narrows it ("AI capital expenditures"), makes it another figure.
+_PLAIN_TOTAL = re.compile(
+    r"^\W*(?:(?:and|so|now|finally|our|the|total|overall|company|cash)\b,?\s*){0,4}"
+    r"(?:capital expenditures?|capex|capital spending)\b"
+    r"(?:,?\s*(?:including|excluding|inclusive of|exclusive of|net of)\b[^.;:$]{3,80}?)?,?\s+"
+    r"(?:was|were|totaled|totalled|amounted to|came in at|reached)\s+"
+    r"(?:(?:approximately|about|roughly|around|nearly)\s+)?$",
+    re.IGNORECASE,
+)
+_GROWTH_WORDS = re.compile(r"\b(?:year[- ](?:over|on)[- ]year|sequential(?:ly)?)\b", re.IGNORECASE)
+_PERIOD_WORD = re.compile(
+    r"\b(?:\w*years?|\w*annual\w*|fiscal|quarters?|quarterly|months?|weeks?|half|halves|period|"
+    r"FY\s?'?\d+|F?Q[1-4]|[1-4]Q|(?:19|20)\d\d|ago|last|prior|previous\w*|earlier|today|so far|"
+    r"january|february|march|april|may|june|july|august|september|october|november|december)\b",
+    re.IGNORECASE,
+)
+
+
 @dataclass(frozen=True)
 class Stated:
     period: str
-    period_how: str  # stated | release quarter
+    period_how: str  # stated | release quarter | call quarter
     kind: str  # point | approx
     value: Decimal
     clause: str | None
@@ -107,21 +132,37 @@ def _past_period(sent: str, anchor: tuple[int, int] | None) -> str | None:
     return None
 
 
+def _is_call_quarter(sent: str, value_at: int, before: list[str], anchor: tuple[int, int]) -> bool:
+    """A plain capex total in prepared remarks that can only be the call's quarter: no period
+    word in the sentence, none but that quarter in the two sentences before it."""
+    if not _PLAIN_TOTAL.match(sent[:value_at]) or _PERIOD_WORD.search(_GROWTH_WORDS.sub("", sent)):
+        return False
+    own = f"FY{anchor[0]} Q{anchor[1]}"
+    return all(
+        not _PERIOD_WORD.search(_GROWTH_WORDS.sub("", b)) or _past_period(b, anchor) == own
+        for b in before
+    )
+
+
 def parse_stated(
     text: str,
     spans: list[tuple[int, int]],
     anchor: tuple[int, int] | None,
     *,
     release: bool,
+    prepared: Sequence[tuple[int, int]] = (),
 ) -> list[Stated]:
-    """Stated capex actuals in the given spans (whole release, or management turns)."""
+    """Stated capex actuals in the given spans (whole release, or management turns).
+    `prepared`: the turns of a call's prepared remarks (`calls.prepared_turns`)."""
     out: list[Stated] = []
     for a, b in spans:
+        last: list[str] = []  # the sentences before this one in the same span
         for la, lb in _lines(text):
             if lb <= a or la >= b:
                 continue
             for s, e in _sentences(text, max(la, a), min(lb, b)):
                 sent = text[s:e]
+                before, last = last, [*last[-1:], sent]
                 if len(sent) > MAX_SENTENCE or _BOILERPLATE.search(sent) or "\t" in sent:
                     continue
                 cap = CAPEX_WORDS.search(sent)
@@ -146,6 +187,13 @@ def parse_stated(
                 how = "stated"
                 if period is None and release and anchor is not None:
                     period, how = f"FY{anchor[0]} Q{anchor[1]}", "release quarter"
+                if (
+                    period is None
+                    and anchor is not None
+                    and (a, b) in prepared
+                    and _is_call_quarter(sent, v.start, before, anchor)
+                ):
+                    period, how = f"FY{anchor[0]} Q{anchor[1]}", "call quarter"
                 if period is None:
                     continue
                 m = _CLAUSE.search(sent, cap.start(), min(len(sent), v.end + 120))
@@ -231,7 +279,10 @@ def scan_all(engine: sqlite3.Connection, corpus: sqlite3.Connection, cik: str | 
             if doc is None:
                 continue
             turns = management_turns(corpus, doc["doc_id"], doc["text"])
-            found = parse_stated(doc["text"], turns, anchor_of(cd.quarter), release=False)
+            prepared = prepared_turns(corpus, doc["doc_id"], doc["text"])
+            found = parse_stated(
+                doc["text"], turns, anchor_of(cd.quarter), release=False, prepared=prepared
+            )
             n += _store(engine, cd.cik, cd.accession, cd.filename, cd.stated_on, doc["text"], found)
         _upgrade(engine)
         engine.execute("COMMIT")

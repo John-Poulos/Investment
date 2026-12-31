@@ -49,6 +49,7 @@ from engine.guidance.sources import origin_of
 from engine.sec.client import iso
 
 MANAGEMENT = "call management"
+ANALYST, UNKNOWN = "call analyst", "call other"
 IR_SECTION = "IR document"
 _QA = re.compile(
     r"^\s*(?:question[- ]and[- ]answer(?: session)?|questions? (?:and|&) answers?|q&a(?: session)?)"
@@ -165,6 +166,22 @@ def management_turns(corpus: sqlite3.Connection, doc_id: int, text: str) -> list
         return turns
     ir = [(r["start_offset"], r["end_offset"]) for r in rows if r["label"] == IR_SECTION]
     return [(a, min(b, prepared_end(text))) for a, b in ir]
+
+
+def prepared_turns(corpus: sqlite3.Connection, doc_id: int, text: str) -> list[tuple[int, int]]:
+    """Management turns of the prepared remarks: those before the first analyst or unidentified
+    speaker. A transcript without an analyst turn gives none (the remarks cannot be told from
+    the answers); an IR file gives its text before the Q&A heading."""
+    rows = corpus.execute(
+        "SELECT label, start_offset FROM section WHERE doc_id = ? ORDER BY start_offset", (doc_id,)
+    ).fetchall()
+    turns = management_turns(corpus, doc_id, text)
+    if not any(r["label"] == MANAGEMENT for r in rows):
+        return turns
+    if not any(r["label"] == ANALYST for r in rows):
+        return []
+    end = min(r["start_offset"] for r in rows if r["label"] in (ANALYST, UNKNOWN))
+    return [t for t in turns if t[0] < end]
 
 
 def _row_value(r: sqlite3.Row) -> Value:

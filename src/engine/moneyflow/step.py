@@ -118,7 +118,13 @@ def run_money_step(
     lines = ["Money flow (M02 part 3):"]
     try:
         n = stated.scan_all(engine, corpus)
-        lines.append(f"stated capex actuals: {n} sentence(s) from stored releases and calls")
+        inferred = engine.execute(
+            "SELECT count(*) FROM capex_stated WHERE period_how = 'call quarter'"
+        ).fetchone()[0]
+        lines.append(
+            f"stated capex actuals: {n} sentence(s) from stored releases and calls"
+            + (f", {inferred} dated by the call's own quarter (D-M02-67)" if inferred else "")
+        )
         overrides = overrides_by_cik(engine)
         for ticker, cik in sorted(companies.items()):
             clause = latest_clause(engine, cik)
