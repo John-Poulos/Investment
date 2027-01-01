@@ -1117,6 +1117,21 @@ def test_only_core_families_count_as_removed(dbs):
         "SELECT outcome FROM guidance_outcome WHERE kind = 'removal' AND metric = 'tax_rate'"
     ).fetchone()
     assert stored[0] == "dropped"
+    # A row the record no longer supports goes, and is named; a supported one stays (D-M04-122).
+    for o in rec.outcomes:
+        if o.kind == "removal" and o.metric in record.CORE:
+            o.outcome = "missing"
+    left = "SELECT count(*) FROM signal WHERE signal = 'guidance_removed'"
+    named: list[str] = []
+    record.write_signals(engine, rec, "INTC", date(2023, 5, 20), named)
+    assert engine.execute(left).fetchone()[0] == 3 and not named  # undecided: kept
+    rec.outcomes = [o for o in rec.outcomes if o.metric not in record.CORE]
+    record.write_signals(engine, rec, "INTC", date(2023, 5, 20), named)
+    assert engine.execute(left).fetchone()[0] == 0
+    assert len(named) == 1 and "guidance_removed removed dated 2023-04-27" in named[0]
+    rec = record.record_for(engine, corpus, INTC, date(2023, 5, 20))
+    record.write_signals(engine, rec, "INTC", date(2023, 5, 20), named)
+    assert engine.execute(left).fetchone()[0] == 3 and len(named) == 1
     # Once the period has ended, a non-core removal is still "dropped", not "expired".
     rec = record.record_for(engine, corpus, INTC, date(2024, 2, 1))
     got = {o.metric: o.outcome for o in rec.outcomes if o.kind == "removal"}

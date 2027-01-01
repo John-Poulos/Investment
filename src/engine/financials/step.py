@@ -334,7 +334,7 @@ def part1b(
         day = today.isoformat()
         capex_signals(engine, cik, ticker, cv, day, dropped)
         trend_signals(engine, cik, ticker, tv, day, dropped)
-        record.write_signals(engine, rec, ticker, today)
+        record.write_signals(engine, rec, ticker, today, dropped)
         _supersede_hit_rate(engine, rec, ticker, day, dropped)
         engine.execute("COMMIT")
     except Exception:
@@ -345,7 +345,7 @@ def part1b(
 
 def _supersede_hit_rate(engine, rec: record.Record, ticker, today: str, dropped: list[str]) -> None:
     """A scored `guidance_hit_rate` is dated by the actuals; the "no scored guide" rows before
-    it by their day. `guidance_removed` rows are events and are never removed."""
+    it by their day. `guidance_removed` events are checked in `record.write_signals` (D-M04-122)."""
     scored = [o for o in rec.outcomes if o.kind == "score" and o.outcome in ("hit", "miss")]
     if scored:
         as_of = max((o.actual_filed or o.end) for o in scored)

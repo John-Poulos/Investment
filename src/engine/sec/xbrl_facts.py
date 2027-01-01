@@ -276,6 +276,15 @@ ALIASES: dict[str, tuple[Alias, ...]] = {
               "alias, GE only: FY2016 contract assets double-tagged as a derivative concept"),
         Alias("contract_assets", "ge", "ContractAsset", "alias, GE only: company extension tag"),
     ),
+    "0001730168": (  # Broadcom: NetIncomeLoss stops after FY2024
+        Alias("net_income", "us-gaap", "ProfitLoss",
+              "alias, AVGO only: net income incl. noncontrolling interests (none since FY2019)"),
+    ),
+    "0001341439": (  # Oracle: no us-gaap pretax tag since FY2019
+        Alias("pretax_income", "orcl", "IncomeLossFromContinuingOperationsIncludingNoncontrolling"
+              "InterestBeforeIncomeTaxesExtraordinaryItems",
+              "≈ alias, ORCL only: company extension tag, after noncontrolling interests"),
+    ),
     "0001045810": (  # NVIDIA (probe L2: 51,951 at FY2026 under the extension)
         Alias("short_term_investments", "nvda", "MarketableSecuritiesAndEquitySecuritiesFVNI",
               "alias, NVDA only: company extension tag (instance read)"),
