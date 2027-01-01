@@ -61,7 +61,7 @@ from engine.sec.asof import facts_as_of
 from engine.sec.identity import normalize_cik
 from engine.sec.xbrl_facts import get_series
 
-FINDER_VERSION = "commit-4"  # part-of, credit, funding, customer amounts (D-M05-28)
+FINDER_VERSION = "commit-5"  # prepaid read per amount, "first nine months" (D-M05-30)
 STATE_KEY = "m05_commit:{cik}"
 LABEL = "hypothesis, not backtested"
 COVER_STEP = 0.10  # † ±10% YoY sets RISING / FALLING (as bookings_cover)
@@ -149,6 +149,7 @@ _FLOW_WORDS = re.compile(
 )
 _FLOW_PERIOD = re.compile(
     r"\b(?:for|during) (?:the )?(?:(?:first|second|third|fourth) (?:quarter|half)|"
+    r"first (?:three|six|nine|twelve) months|"
     r"fiscal (?:years?|quarters?) (?:20\d\d|ended))\b|"
     r"\b(?:three|six|nine|twelve)(?: and (?:three|six|nine|twelve))? months ended\b|"
     r"\b(?:fiscal )?years? ended\b|\bquarters? ended\b",
@@ -527,7 +528,10 @@ def _sentence(text, s, e, scale, pe: date | None, out: TextScan, dup, read=None)
         if _NOT_PURCHASE.search(sent):
             out.set_aside.append(SetAside(s, REASON_NOT_PURCHASE, short, n.raw))
             continue
-        if _PREPAID.search(sent) and not DEPOSIT.search(sent):
+        # a sentence that also names purchase commitments is read per amount (D-M05-30: NVDA's
+        # "commitments to $390 billion and had $8 billion of prepaid assets")
+        tied = before + " " + after if _PURCHASE.search(sent) else sent
+        if _PREPAID.search(tied) and not DEPOSIT.search(sent):
             out.set_aside.append(SetAside(s, REASON_PREPAID, short, n.raw))
             continue
         if part:
@@ -959,6 +963,8 @@ def cover(
         c.missing = f"last stated {end} ({label}), before the newest report ({newest})"
         return c
     c.point = cands[s][end]
+    if newest and _days(newest, end) > 5:
+        c.marks.append(f"stated at {end}; the newest report ({newest}) states no such total")
     if not lead and s == "text:purchase_total":
         c.marks.append("numerator: the stated total of non-cancelable commitments, scope not "
                        "split (may include cloud capacity and other categories; no PP&E total "

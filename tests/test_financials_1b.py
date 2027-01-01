@@ -462,6 +462,28 @@ def test_roic_debt_reads_each_companys_tags(dbs, tags, debt, says):
     assert says in cell.text
 
 
+@pytest.mark.parametrize(
+    ("tags", "cash", "says"),
+    [  # Intel FY2021–FY2024: only the cash-flow total is tagged at the year end
+        ({"CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents": 150}, 150, "inside"),
+        ({"CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents": 150,
+          "RestrictedCashCurrent": 30}, 120, "− restricted"),
+        ({"Cash": 80}, 80, "us-gaap:Cash"),
+    ],
+)  # fmt: skip
+def test_roic_uses_the_gates_cash_fallbacks(dbs, tags, cash, says):
+    engine, _ = dbs
+    cik = "0000000051"
+    roic_company(engine, cik, [r for t, v in tags.items() for r in _stated(t, [v] * 4)])
+    assert roic_by_year(engine, cik)["FY2025"].value == pytest.approx(300 / 900)  # cash tag wins
+    engine.execute("DELETE FROM fact WHERE tag = 'CashAndCashEquivalentsAtCarryingValue'")
+    cell = roic_by_year(engine, cik)["FY2025"]
+    assert cell.value == pytest.approx(300 / (1000 - cash)) and says in cell.text
+    for t in tags:
+        engine.execute("DELETE FROM fact WHERE tag = ?", (t,))
+    assert roic_by_year(engine, cik)["FY2025"].text.startswith("missing: cash")
+
+
 def test_roic_reads_ifrs_borrowings(dbs):
     engine, _ = dbs
     rows = _stated("LongtermBorrowings", [180, 105, 106, 106])
@@ -1117,6 +1139,21 @@ def test_only_core_families_count_as_removed(dbs):
         "SELECT outcome FROM guidance_outcome WHERE kind = 'removal' AND metric = 'tax_rate'"
     ).fetchone()
     assert stored[0] == "dropped"
+    # A row the record no longer supports goes, and is named; a supported one stays (D-M04-122).
+    for o in rec.outcomes:
+        if o.kind == "removal" and o.metric in record.CORE:
+            o.outcome = "missing"
+    left = "SELECT count(*) FROM signal WHERE signal = 'guidance_removed'"
+    named: list[str] = []
+    record.write_signals(engine, rec, "INTC", date(2023, 5, 20), named)
+    assert engine.execute(left).fetchone()[0] == 3 and not named  # undecided: kept
+    rec.outcomes = [o for o in rec.outcomes if o.metric not in record.CORE]
+    record.write_signals(engine, rec, "INTC", date(2023, 5, 20), named)
+    assert engine.execute(left).fetchone()[0] == 0
+    assert len(named) == 1 and "guidance_removed removed dated 2023-04-27" in named[0]
+    rec = record.record_for(engine, corpus, INTC, date(2023, 5, 20))
+    record.write_signals(engine, rec, "INTC", date(2023, 5, 20), named)
+    assert engine.execute(left).fetchone()[0] == 3 and len(named) == 1
     # Once the period has ended, a non-core removal is still "dropped", not "expired".
     rec = record.record_for(engine, corpus, INTC, date(2024, 2, 1))
     got = {o.metric: o.outcome for o in rec.outcomes if o.kind == "removal"}

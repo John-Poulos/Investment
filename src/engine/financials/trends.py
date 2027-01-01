@@ -36,7 +36,14 @@ from datetime import date
 
 from engine.financials.capex import CapexView, at, fiscal_label, fy_points, near, year_before
 from engine.financials.debt_total import total_debt
-from engine.financials.gate import CASH_AND_STI, DEBT_CURRENT, LTD_CURRENT, sti_concept
+from engine.financials.gate import (
+    CASH_AND_STI,
+    CASH_ONLY,
+    CASH_WITH_RESTRICTED,
+    DEBT_CURRENT,
+    LTD_CURRENT,
+    sti_concept,
+)
 from engine.sec.asof import AsOfPoint
 from engine.sec.identity import normalize_cik
 
@@ -247,6 +254,9 @@ def roic_inputs(engine: sqlite3.Connection, cik: str, as_of: str) -> dict[str, d
     # the gate's tags too (older `AvailableForSaleSecuritiesCurrent` and others; D-M04-111)
     out["short_term_investments"] = fy_points(engine, cik, sti_concept(), as_of, "I")
     out["cash_and_sti"] = fy_points(engine, cik, CASH_AND_STI, as_of, "I")
+    for name, c in (("cash_with_restricted", CASH_WITH_RESTRICTED), ("cash_only", CASH_ONLY),
+                    ("restricted_cash", "restricted_cash")):  # fmt: skip
+        out[name] = fy_points(engine, cik, c, as_of, "I")
     out["pretax_income"] = fy_points(engine, cik, "pretax_income", as_of)
     out["income_tax"] = fy_points(engine, cik, "income_tax", as_of)
     return out
@@ -285,14 +295,34 @@ def _switched(inputs: dict[str, dict], name: str, end: str) -> str:
     return ""
 
 
+def _cash(inputs: dict[str, dict], end: str) -> tuple[float | None, str]:
+    """Cash at a year end, with the gate's labelled fallbacks (D-M04-32, D-M04-125)."""
+    if (p := at(inputs["cash"], end)) is not None:
+        return float(p.value), ""
+    if (p := at(inputs["cash_with_restricted"], end)) is not None:
+        if (rc := at(inputs["restricted_cash"], end)) is not None:
+            return float(p.value) - float(rc.value), (
+                "; cash = cash incl. restricted − restricted (fallback: no cash tag)")  # fmt: skip
+        return float(p.value), (
+            "; cash = cash incl. restricted (fallback: no cash tag; restricted cash, if any, "
+            "inside)")  # fmt: skip
+    if (p := at(inputs["cash_only"], end)) is not None:
+        return float(p.value), "; cash = us-gaap:Cash (fallback: no cash-and-equivalents tag)"
+    return None, ""
+
+
 def invested_capital(inputs: dict[str, dict], end: str) -> tuple[float | None, str]:
     total, absent, note = 0.0, [], ""
+    cash, cash_note = _cash(inputs, end)
     for name, sign, required in _IC_TERMS:
+        if name == "cash" and cash is not None:
+            total -= cash
+            continue
         p = at(inputs[name], end)
         if p is None and name == "short_term_investments":
-            both, cash = at(inputs["cash_and_sti"], end), at(inputs["cash"], end)
+            both = at(inputs["cash_and_sti"], end)
             if both is not None and cash is not None:
-                total -= float(both.value) - float(cash.value)
+                total -= float(both.value) - cash
                 note = "; ST investments = cash and short-term investments total − cash"
                 continue
         if p is None:
@@ -314,7 +344,7 @@ def invested_capital(inputs: dict[str, dict], end: str) -> tuple[float | None, s
             absent.append(label)
     total += d.total or 0.0
     absent.sort(key=("long_term_debt", "debt_current", "short_term_investments").index)
-    how = "equity + debt − cash − ST investments" + note
+    how = "equity + debt − cash − ST investments" + note + cash_note
     if d.total is not None:
         how += f"; debt = {d.text}"
     if absent:

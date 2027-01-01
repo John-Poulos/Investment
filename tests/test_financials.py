@@ -211,6 +211,10 @@ def test_concept_fixes_and_per_company_aliases():
     ge = concept_for("0000040545", ALL_CONCEPTS["contract_assets"])
     assert ("us-gaap", "CommodityContractAssetNoncurrent") in ge.tags
     assert concept_for(MU, ALL_CONCEPTS["contract_assets"]) == ALL_CONCEPTS["contract_assets"]
+    avgo = concept_for("0001730168", CONCEPT_BY_NAME["net_income"])
+    assert avgo.tags[-1] == ("us-gaap", "ProfitLoss") and avgo.marks[-1][2].startswith("alias")
+    orcl = concept_for("0001341439", ALL_CONCEPTS["pretax_income"])
+    assert orcl.tags[-1][0] == "orcl" and orcl.marks[-1][2].startswith("≈")
     nvda = concept_for("0001045810", CONCEPT_BY_NAME["short_term_investments"])
     assert nvda.tags[-1] == ("nvda", "MarketableSecuritiesAndEquitySecuritiesFVNI")
     names = {c.name for c in CONCEPTS}

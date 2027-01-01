@@ -705,8 +705,12 @@ def store(engine: sqlite3.Connection, rec: Record, now: str) -> int:
     return len(rows)
 
 
-def write_signals(engine: sqlite3.Connection, rec: Record, ticker: str | None, today: date) -> int:
-    """`guidance_hit_rate` (MY, PT; ST info) and `guidance_removed` events (info)."""
+def write_signals(
+    engine: sqlite3.Connection, rec: Record, ticker: str | None, today: date,
+    dropped: list[str] | None = None,
+) -> int:  # fmt: skip
+    """`guidance_hit_rate` (MY, PT; ST info) and `guidance_removed` events (info). With a
+    `dropped` list, events the record no longer supports are deleted and named in it."""
     n = 0
     scored = [o for o in rec.outcomes if o.kind == "score" and o.outcome in ("hit", "miss")]
     if scored:
@@ -755,4 +759,33 @@ def write_signals(engine: sqlite3.Connection, rec: Record, ticker: str | None, t
                    f"no reason stated (S1.7): {what}",
             sources=sources, info=("MY", "PT", "ST"),
         )  # fmt: skip
+    if dropped is not None:
+        _drop_unsupported(engine, rec, ticker, today, set(events), dropped)
     return n
+
+
+def _drop_unsupported(
+    engine: sqlite3.Connection, rec: Record, ticker: str | None, today: date,
+    supported: set[str], dropped: list[str],
+) -> None:  # fmt: skip
+    """Delete `guidance_removed` rows the recomputed record no longer supports (D-M04-122): the
+    row's release is still read, and nothing on that day counts as removed or expired. A day
+    with an undecided core line (`missing`) keeps its row."""
+    undecided = {
+        o.release_filed
+        for o in rec.outcomes
+        if o.kind == "removal" and o.outcome == "missing" and o.metric in CORE
+    }
+    read = {r.filed for r in releases(engine, rec.cik)}
+    where = "cik = ? AND module_id = ? AND signal = 'guidance_removed' AND as_of = ?"
+    for day, state in engine.execute(
+        "SELECT as_of, min(value_text) FROM signal WHERE cik = ? AND module_id = ? AND "
+        "signal = 'guidance_removed' AND as_of <= ? GROUP BY as_of ORDER BY as_of",
+        (rec.cik, MODULE, today.isoformat()),
+    ).fetchall():
+        if day in read and day not in supported and day not in undecided:
+            engine.execute(f"DELETE FROM signal WHERE {where}", (rec.cik, MODULE, day))
+            dropped.append(
+                f"{ticker or rec.cik}: guidance_removed {state} dated {day} removed (no core "
+                "guide counts as removed in that release, D-M04-122)"
+            )
