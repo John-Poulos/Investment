@@ -147,16 +147,16 @@ Rules: migration numbers are 1..n with no gaps (`store/db.py`). A part marked "n
 | W5 | M05 Part 2 (`m05-part2`) | 0042_m05_commitments | 31 (purchase-obligation concepts per tag) | 32 | 39 (commitment lines) | 20 (commitments beyond XBRL, prior 10-Q text) | next free |
 | W6 | M06 Part 1 (`m06-part1`) | 0043_m06_verdict | — | 33 | 40 (Moat section, verdict setup) | 21 (fluidity / TNIC) | D-M06-1…8, parts from 9 |
 | W6 | M03 Part 1 (`m03-part1`) | none expected | — | — | 41 (Leaders & curve tab) | 22 (market size / TAM) | D-M03-1…8, parts from 9 |
-| W7 | M06 Part 2 (`m06-part2`) | 0044_m06_challenger | — | 34 | 42 (challenger list and form) | — | next free (+ next free D-M04 for the `cvd.py` hook) |
+| W7 | M06 Part 2 (`m06-part2`) | 0045_m06_challenger | — | 34 | 42 (challenger list and form) | — | next free (+ next free D-M04 for the `cvd.py` hook) |
 | W7 | M03 Part 2 (`m03-part2`) | none expected | 32 (CY frames 2019–23) | — | 43 (theme leader table) | — | next free |
-| W8 | M10 Part 1 (`m10-part1`) | 0045_m10_macro | — | 35 (incl. FRED in the refresh) | 44 (Macro page, Overview line) | 23 (FRED macro series) | D-M10-1…8, parts from 9 |
-| W8 | M11 Part 1 (`m11-part1`) | 0046_m11_thesis | — | 36 | 45 (Thesis tab, Portfolio page) | 24 (broker import) | D-M11-1…8, parts from 9 |
-| W9 | M10 Part 2 (`m10-part2`) | 0047_m10_policy | — | 37 | 46 (policy event list) | — | next free (+ next free D-M02 for the `fedreg.py` extension) |
-| W9 | M11 Part 2 (`m11-part2`) | 0048_m11_caps | — | 38 | 47 (confluence line, theme exposure) | — | next free (+ next free D-M01 if tiers change) |
+| W8 | M10 Part 1 (`m10-part1`) | 0046_m10_macro | — | 35 (incl. FRED in the refresh) | 44 (Macro page, Overview line) | 23 (FRED macro series) | D-M10-1…8, parts from 9 |
+| W8 | M11 Part 1 (`m11-part1`) | 0047_m11_thesis | — | 36 | 45 (Thesis tab, Portfolio page) | 24 (broker import) | D-M11-1…8, parts from 9 |
+| W9 | M10 Part 2 (`m10-part2`) | 0048_m10_policy | — | 37 | 46 (policy event list) | — | next free (+ next free D-M02 for the `fedreg.py` extension) |
+| W9 | M11 Part 2 (`m11-part2`) | 0049_m11_caps | — | 38 | 47 (confluence line, theme exposure) | — | next free (+ next free D-M01 if tiers change) |
 | W10 | MVP dashboard (`mvp-dashboard`) | none | — | — | 48 | — | — |
 | W10 | M02 writer (`m02-flow`, optional) | none expected | — | — | — | — | design D-M02-64 (sitting 5); build decisions from D-M02-65 |
-| After | M12 Part 1 (`m12-part1`) | 0049_m12_iv | — | 39 | — | 25 (ex-dividend dates; IV is DS5) | D-M12-1…8, parts from 9 |
-| After | M12 Part 2 (`m12-part2`) | 0050_m12_window | — | 40 | 49 (Options tab) | — | next free |
+| After | M12 Part 1 (`m12-part1`) | 0050_m12_iv | — | 39 | — | 25 (ex-dividend dates; IV is DS5) | D-M12-1…8, parts from 9 |
+| After | M12 Part 2 (`m12-part2`) | 0051_m12_window | — | 40 | 49 (Options tab) | — | next free |
 
 New module docs (MODULE_TEMPLATE, D9 failure modes), written in each module's first part: `M03_LEADERS.md`, `M05_FUTURE_SPEND.md`, `M06_MOAT.md`, `M07_OWNERSHIP.md`, `M08_VALUATION.md`, `M09_TECHNICALS.md`, `M10_MACRO.md`, `M11_THESIS.md`, `M12_OPTIONS.md`. Cross-module amendments raised in sittings (M01 rule 4 for Q05.4a, M01 rule 1 for M06's gate, M01 weights for Q03.8 and Q11.4, M02 for Q05.7) take the next free D-M01 / D-M02 number at that sitting; sittings are sequential, so they cannot clash (sitting 2 took D-M01-7 and D-M02-62; a build part that records a D-M02 in parallel, e.g. M07 Part 2, takes the next free number at its merge).
 

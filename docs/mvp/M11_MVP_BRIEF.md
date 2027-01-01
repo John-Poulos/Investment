@@ -34,8 +34,8 @@ Outputs are research signals and warnings, not financial advice (D16). Answers b
 - **M05's fabless gap:** `capex_demand` reads "vote: none" for fabless and outsourced names (R9). Their leading data is `commitment_cover` (D-M05-24, fabless MY ✓). Q11.4a now maps it as M05's vote for those channels.
 - **Plan QP.2a:** the thin M02 money-flow writer is designed here (new Q11.9).
 - **Pre-assigned numbers** (MVP_PLAN):
-  - Part 1: `0046_m11_thesis`, D-STO-36, D-UI-45 (Thesis tab, Portfolio page), DS24 (broker import).
-  - Part 2: `0048_m11_caps`, D-STO-38, D-UI-47 (confluence line, theme exposure).
+  - Part 1: `0047_m11_thesis`, D-STO-36, D-UI-45 (Thesis tab, Portfolio page), DS24 (broker import).
+  - Part 2: `0049_m11_caps`, D-STO-38, D-UI-47 (confluence line, theme exposure).
   - Waves W8 and W9.
 
 ## D32: standard rows for every company, and rules whose evidence is tech-only
@@ -261,7 +261,7 @@ Note: a lowered guide also drives Q11.7's shared capex killswitch. One is a vote
 ## Build parts (2)
 **Part 1: Thesis, milestones, killswitch (M11)**
 - **Code:** `src/engine/thesis/` (record, milestones, kill, step, views); a "Make milestone" action in `review.py`.
-- **Numbers:** branch `m11-part1`, migration `0046_m11_thesis`, D-STO-36, D-UI-45, DS24 (broker import); decisions from D-M11-10.
+- **Numbers:** branch `m11-part1`, migration `0047_m11_thesis`, D-STO-36, D-UI-45, DS24 (broker import); decisions from D-M11-10.
 - **Tables:** `thesis` (versioned), `milestone` (versioned; `set_by`, grade, quote reference), `kill_criterion` (`shared_key` = theme key); columns for cik on `position` and thesis/criterion on `decision`. It writes `position`, `lot` and `decision`.
 - **Review kinds:** none. Kill hits are listed in the refresh's end-of-run alert box and a Portfolio banner (M01 rule 6), deduplicated per criterion and week.
 - **Signals:** `thesis_state` and `exit_warning`, written in the logon local pass after M04's (0 requests).
@@ -271,7 +271,7 @@ Note: a lowered guide also drives Q11.7's shared capex killswitch. One is a vote
 
 **Part 2: Confluence (core) and size_cap**
 - **Code:** `src/engine/confluence.py`, `config/confluence.toml`, `src/engine/thesis/sizing.py`.
-- **Numbers:** branch `m11-part2`, migration `0048_m11_caps`, D-STO-38, D-UI-47; realized volatility `prices/vol.py` (shared with M12).
+- **Numbers:** branch `m11-part2`, migration `0049_m11_caps`, D-STO-38, D-UI-47; realized volatility `prices/vol.py` (shared with M12).
 - **Tables:** `exposure_cap` (position / theme, key, max %, set by the owner).
 - **Hurdle display (D32 default):** lot return − SPY total return and the CPI stretch on Portfolio, from M10 Part 1's CPI; no D13 row.
 - **UI:** a confluence line (k of n, vector) on Overview; exposure by theme on Portfolio.
