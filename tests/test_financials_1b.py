@@ -417,6 +417,71 @@ def test_roic_a_term_first_seen_in_a_later_comparative_is_a_switch_a_new_line_is
     assert round(got["FY2025"].value, 4) == 1.0
 
 
+def _stated(tag, values, first=2022):
+    """Each year-end value stated in its own 10-K and as the next one's comparative."""
+    out = []
+    for y, v in enumerate(values, first):
+        if v is not None:
+            out += [(tag, y, y, v), (tag, y, y + 1, v)]
+    return out
+
+
+# the shape of each company's real tags (debt-tag listing 2026-12-31), on a 1,000 equity
+@pytest.mark.parametrize(
+    ("tags", "debt", "says"),
+    [
+        # Meta: current debt never tagged at the year end; the total equals the noncurrent line
+        ({"LongTermDebt": [99, 184, 288, 587], "LongTermDebtNoncurrent": [99, 184, 288, 587]},
+         (288 + 587) / 2, "LongTermDebt − noncurrent"),
+        # Marvell: maturities untagged for two years, also tagged as short-term borrowings
+        ({"LongTermDebt": [449, 417, 406, 447], "LongTermDebtNoncurrent": [391, 406, 393, 397],
+          "LongTermDebtCurrent": [58, None, None, 50], "ShortTermBorrowings": [58, 11, 13, 50]},
+         (406 + 447) / 2, "counted once"),
+        # Rivian: current debt stated as zero, then no longer shown
+        ({"LongTermDebtNoncurrent": [123, 443, 444, 444], "LongTermDebtCurrent": [0, 0, None, None]},
+         444, "no fact: debt_current"),
+        # Tesla: only the total, its current part as DebtCurrent
+        ({"LongTermDebt": [103, 268, 554, 658], "DebtCurrent": [102, 198, 234, 157]},
+         (554 + 658) / 2, "incl. current maturities"),
+        # Apple: commercial paper on top of the current maturities (owner, decision 16b)
+        ({"LongTermDebtNoncurrent": [953, 858, 783, 682], "LongTermDebtCurrent": [98, 109, 124, 99],
+          "CommercialPaper": [60, 100, 80, 20]},
+         (783 + 124 + 80 + 682 + 99 + 20) / 2, "+ CommercialPaper"),
+        # Oracle
+        ({"LongTermNotesPayable": [864, 763, 853, 1223], "DebtCurrent": [41, 106, 73, 72]},
+         (853 + 73 + 1223 + 72) / 2, "DebtCurrent"),
+    ],
+    ids=["META", "MRVL", "RIVN", "TSLA", "AAPL", "ORCL"],
+)  # fmt: skip
+def test_roic_debt_reads_each_companys_tags(dbs, tags, debt, says):
+    engine, _ = dbs
+    rows = [r for tag, values in tags.items() for r in _stated(tag, values)]
+    roic_company(engine, "0000000048", rows)
+    cell = roic_by_year(engine, "0000000048")["FY2025"]
+    assert cell.value == pytest.approx(300 / (900 + debt))
+    assert says in cell.text
+
+
+def test_roic_reads_ifrs_borrowings(dbs):
+    engine, _ = dbs
+    rows = _stated("LongtermBorrowings", [180, 105, 106, 106])
+    rows += _stated("CurrentPortionOfLongtermBorrowings", [57, 75, 9, 9])
+    roic_company(engine, "0000000049", rows)
+    engine.execute("UPDATE fact SET taxonomy = 'ifrs-full' WHERE tag LIKE '%orrowings'")
+    cell = roic_by_year(engine, "0000000049")["FY2025"]
+    assert cell.value == pytest.approx(300 / (900 + 115))
+
+
+def test_a_line_at_zero_that_is_no_longer_shown_is_not_a_tag_switch(dbs):
+    """Strategy: short-term investments 0 in 2022, then only a later comparative of 0."""
+    engine, _ = dbs
+    sti = "ShortTermInvestments"
+    roic_company(engine, "0000000050", [(sti, 2022, 2022, 0), (sti, 2025, 2026, 0)])
+    got = roic_by_year(engine, "0000000050")
+    assert got["FY2024"].value == pytest.approx(300 / 900)
+    assert got["FY2025"].value == pytest.approx(300 / 900)
+
+
 def test_an_old_ttm_does_not_outrank_newer_fiscal_years(dbs):
     """AUD-38: quarters end in 2023; fiscal years run to 2025."""
     engine, _ = dbs

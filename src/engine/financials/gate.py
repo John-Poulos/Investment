@@ -48,6 +48,7 @@ from datetime import date, timedelta
 from engine.financials import capex as capex_mod
 from engine.financials import models as models_mod
 from engine.financials import restate
+from engine.financials.debt_total import same_amount
 from engine.sec.asof import PERIODIC_FORMS, AsOfPoint, facts_as_of, is_foreign_filer
 from engine.sec.identity import normalize_cik
 from engine.sec.xbrl_facts import ALL_CONCEPTS, Concept, concept_for
@@ -96,7 +97,12 @@ DEBT_CURRENT = Concept(
     "currency",
     "instant",
 )
-LTD_CURRENT = Concept("ltd_current", _g("LongTermDebtCurrent"), "currency", "instant")
+LTD_CURRENT = Concept(
+    "ltd_current",
+    _g("LongTermDebtCurrent") + (("ifrs-full", "CurrentPortionOfLongtermBorrowings"),),
+    "currency",
+    "instant",
+)
 # Cash fallbacks at the balance-sheet date (live check 1: a company whose cash line sits
 # under another tag for some years must not fall back to an older balance sheet). The
 # cash-flow total includes restricted cash: restricted cash tagged at the date is taken
@@ -518,9 +524,14 @@ def _debt12(
     elif ltdc is not None:
         # ShortTermBorrowings holds the commercial paper; without it the paper is added
         other, name = (stb, "ShortTermBorrowings") if stb is not None else (cp, "CommercialPaper")
-        base = float(ltdc.value) + (float(other.value) if other is not None else 0.0)
+        twice = other is stb and stb is not None and same_amount(ltdc.value, stb.value)
+        base = float(ltdc.value) + (float(other.value) if other is not None and not twice else 0.0)
         text = f"LongTermDebtCurrent {money(ltdc.value)}" + (
-            f" + {name} {money(other.value)}" if other is not None else ""
+            f" ({name} states the same amount, counted once)"
+            if twice
+            else f" + {name} {money(other.value)}"
+            if other is not None
+            else ""
         )
         used += [p for p in (ltdc, other) if p is not None]
         if cp is not None and stb is not None:

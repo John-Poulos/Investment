@@ -214,7 +214,7 @@ No decision needed yet, and no free source with full history was confirmed.
 | Point | Recommended | Pros | Cons | Alternative |
 |---|---|---|---|---|
 | **a. Filing due dates** move for weekends but not federal holidays | Move for both | Matches the SEC's rule; no false "overdue" for a day | None found | Leave it |
-| **b. ROIC leaves out short-term borrowings and commercial paper** (AAPL, GOOG) | Include them, as the survival gate now does | Same debt everywhere; ROIC no longer reads high | Changes ROIC, M05 and M06 readings; answer before your moat verdicts | Leave it, with a label |
+| **b. ROIC leaves out short-term borrowings and commercial paper** (AAPL, GOOG) — **answered 2026-12-31: yes, built (D-M04-120)** | Include them, as the survival gate now does | Same debt everywhere; ROIC no longer reads high | Changes ROIC, M05 and M06 readings; answer before your moat verdicts | Leave it, with a label |
 | **c. Companies with annual revenue only** (new listings) now read "missing" in the slowdown test about 100 days after year end | Keep as built | Old data never passes as current | Blocked for most of the year | Keep the annual reading, labelled "annual only" |
 | **d. Companies that report order backlog (RPO) once a year** now read missing between annual reports | Keep the figure for 12 months, labelled with its date | Uses the best data there is | Up to a year old | Missing after 100 days, as built |
 | **e. Capex guides with no stated definition** are not scored | Keep as built | No false misses (Meta FY2024 was one) | Fewer scored guides | Score on plant and equipment payments, labelled |

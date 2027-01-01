@@ -35,7 +35,8 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from engine.financials.capex import CapexView, at, fiscal_label, fy_points, near, year_before
-from engine.financials.gate import CASH_AND_STI, sti_concept
+from engine.financials.debt_total import total_debt
+from engine.financials.gate import CASH_AND_STI, DEBT_CURRENT, LTD_CURRENT, sti_concept
 from engine.sec.asof import AsOfPoint
 from engine.sec.identity import normalize_cik
 
@@ -226,18 +227,23 @@ def trends_view(
 
 # --- ROIC (S6.5) ---------------------------------------------------------------------------
 
-_IC_TERMS = (
-    ("equity", 1, True),
-    ("long_term_debt", 1, False),
-    ("debt_current", 1, False),
-    ("cash", -1, True),
-    ("short_term_investments", -1, False),
-)
+_IC_TERMS = (("equity", 1, True), ("cash", -1, True), ("short_term_investments", -1, False))
+_DEBT = {
+    "long_term_debt": "long_term_debt",
+    "long_term_debt_total": "long_term_debt_total",
+    "dc": DEBT_CURRENT,
+    "ltdc": LTD_CURRENT,
+    "stb": "short_term_borrowings",
+    "cp": "commercial_paper",
+}  # the terms of `debt_total.total_debt`, in its order
 
 
 def roic_inputs(engine: sqlite3.Connection, cik: str, as_of: str) -> dict[str, dict]:
     """Points read once per company: balance-sheet terms, pretax income and tax."""
     out = {name: fy_points(engine, cik, name, as_of, "I") for name, _, _ in _IC_TERMS}
+    out |= {name: fy_points(engine, cik, c, as_of, "I") for name, c in _DEBT.items()}
+    out["any_long"] = {**out["long_term_debt_total"], **out["long_term_debt"]}
+    out["debt_current"] = {**out["ltdc"], **out["dc"]}
     # the gate's tags too (older `AvailableForSaleSecuritiesCurrent` and others; D-M04-111)
     out["short_term_investments"] = fy_points(engine, cik, sti_concept(), as_of, "I")
     out["cash_and_sti"] = fy_points(engine, cik, CASH_AND_STI, as_of, "I")
@@ -261,17 +267,18 @@ def _years_from(points: dict[str, AsOfPoint], end: str, sign: int) -> AsOfPoint 
 def _switched(inputs: dict[str, dict], name: str, end: str) -> str:
     """Why an optional line without a fact at `end` cannot be read as "none on the balance
     sheet", '' when it can (the D-M04-90 test on both sides):
+    - its nearest stated value is zero: a line at zero is often not shown;
     - tagged for an earlier year: a line that ended is still stated, as the comparative, in
       the next annual report; when no later report states it, the company changed tags;
     - tagged for a later year: a new line is in that year's own report (the one that first
       states its equity); known only from a later filing, that report used another tag."""
     older = _years_from(inputs[name], end, -1)
-    if older is not None:
+    if older is not None and float(older.value) != 0:
         filed, day = date.fromisoformat(older.filed[:10]), date.fromisoformat(older.end)
         if (filed - day).days < 350:
             return f"tagged at {older.end} and in no later annual report"
     newer = _years_from(inputs[name], end, 1)
-    if newer is not None:
+    if newer is not None and float(newer.value) != 0:
         own = at(inputs["equity"], newer.end)
         if own is not None and own.first_accession != newer.first_accession:
             return f"{newer.end} is not tagged in its own annual report"
@@ -296,7 +303,20 @@ def invested_capital(inputs: dict[str, dict], end: str) -> tuple[float | None, s
             absent.append(name)
             continue
         total += sign * float(p.value)
-    how = "equity + LT debt + current debt − cash − ST investments" + note
+    d = total_debt(*(at(inputs[k], end) for k in _DEBT))
+    for gone, name, label in (
+        (d.no_long, "any_long", "long_term_debt"),
+        (d.no_current, "debt_current", "debt_current"),
+    ):
+        if gone:
+            if why := _switched(inputs, name, end):
+                return None, f"missing: {label} at {end} (suspected tag switch: {why}; D-M04-111)"
+            absent.append(label)
+    total += d.total or 0.0
+    absent.sort(key=("long_term_debt", "debt_current", "short_term_investments").index)
+    how = "equity + debt − cash − ST investments" + note
+    if d.total is not None:
+        how += f"; debt = {d.text}"
     if absent:
         how += f"; no fact: {', '.join(absent)} (taken as none on the balance sheet)"
     return total, how

@@ -22,6 +22,7 @@ from datetime import date, timedelta
 
 from engine.financials import peers as peers_mod
 from engine.financials import stats
+from engine.financials.debt_total import total_debt
 from engine.financials.gate import DEBT_CURRENT, LTD_CURRENT, Gate, money, sti_concept
 from engine.sec.asof import AsOfPoint, facts_as_of
 from engine.sec.identity import normalize_cik
@@ -99,32 +100,15 @@ class Book:
             srcs.append(Source(p.accession, p.filed, "A", what))
             return float(p.value)
 
-        cur, ctext = None, ""
-        dc, ltdc, stb = _at(self.dc, end), _at(self.ltdc, end), _at(self.stb, end)
-        # short-term borrowings hold the commercial paper; the paper alone only without them
-        other, name = stb, "ShortTermBorrowings"
-        if stb is None:
-            other, name = _at(self.cp, end), "CommercialPaper"
-        if dc is not None:
-            cur, ctext = take(dc, "DebtCurrent"), "DebtCurrent"
-        elif ltdc is not None or other is not None:
-            cur = (take(ltdc, "LongTermDebtCurrent") or 0.0) + (take(other, name) or 0.0)
-            ctext = " + ".join(
-                n for n, p in (("LongTermDebtCurrent", ltdc), (name, other)) if p is not None
+        d = total_debt(
+            *(
+                _at(x, end)
+                for x in (self.ltd, self.ltd_total, self.dc, self.ltdc, self.stb, self.cp)
             )
-        nonc = _at(self.ltd, end)
-        total = None
-        text = ""
-        if nonc is not None:
-            total = take(nonc, "long-term debt") + (cur or 0.0)
-            text = "long-term debt + " + (ctext or "no current-debt tag (taken as none, named)")
-        elif (lt := _at(self.ltd_total, end)) is not None:
-            total = take(lt, "LongTermDebt (incl. current)") + (take(other, name) or 0.0)
-            text = "LongTermDebt (incl. current maturities)" + (
-                f" + {name}" if other is not None else ""
-            )
-        elif cur is not None:
-            total, text = cur, ctext + " (no long-term debt tag)"
+        )
+        total, text = d.total, d.text
+        for p, what in d.used:
+            take(p, what)
         cash = _at(self.cash, end)
         sti = _at(self.sti, end)
         cash_v = take(cash, "cash")
