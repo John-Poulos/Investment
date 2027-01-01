@@ -462,6 +462,28 @@ def test_roic_debt_reads_each_companys_tags(dbs, tags, debt, says):
     assert says in cell.text
 
 
+@pytest.mark.parametrize(
+    ("tags", "cash", "says"),
+    [  # Intel FY2021–FY2024: only the cash-flow total is tagged at the year end
+        ({"CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents": 150}, 150, "inside"),
+        ({"CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents": 150,
+          "RestrictedCashCurrent": 30}, 120, "− restricted"),
+        ({"Cash": 80}, 80, "us-gaap:Cash"),
+    ],
+)  # fmt: skip
+def test_roic_uses_the_gates_cash_fallbacks(dbs, tags, cash, says):
+    engine, _ = dbs
+    cik = "0000000051"
+    roic_company(engine, cik, [r for t, v in tags.items() for r in _stated(t, [v] * 4)])
+    assert roic_by_year(engine, cik)["FY2025"].value == pytest.approx(300 / 900)  # cash tag wins
+    engine.execute("DELETE FROM fact WHERE tag = 'CashAndCashEquivalentsAtCarryingValue'")
+    cell = roic_by_year(engine, cik)["FY2025"]
+    assert cell.value == pytest.approx(300 / (1000 - cash)) and says in cell.text
+    for t in tags:
+        engine.execute("DELETE FROM fact WHERE tag = ?", (t,))
+    assert roic_by_year(engine, cik)["FY2025"].text.startswith("missing: cash")
+
+
 def test_roic_reads_ifrs_borrowings(dbs):
     engine, _ = dbs
     rows = _stated("LongtermBorrowings", [180, 105, 106, 106])
