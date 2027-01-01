@@ -69,7 +69,9 @@ def total_debt(
     else:
         mat: float | None = None
         if ltdc is not None:
-            mat, ctext = take(ltdc, "LongTermDebtCurrent"), "LongTermDebtCurrent"
+            notes = "NotesPayableCurrent" in ltdc.method  # Oracle (D-M04-124)
+            what = "NotesPayableCurrent" if notes else "LongTermDebtCurrent"
+            mat, ctext = take(ltdc, what), what
         elif nonc is not None and total is not None and "Lease" not in nonc.method:
             gap = float(total.value) - float(nonc.value)
             if gap >= 0:

@@ -40,7 +40,8 @@ CACHE_TTL_S = 6 * 3600
 # marks. Series are rebuilt from stored `fact` rows (no download): `rebuild_series`.
 # facts-3 (D-M04-116): a quarter derived from year-to-date values needs one tag for both.
 # facts-4 (D-M04-121): long-term debt under Oracle's notes tag and the IFRS borrowings tags.
-PARSER_VERSION = "facts-4"
+# facts-5 (D-M04-124): the two tags Oracle uses in its quarterly reports.
+PARSER_VERSION = "facts-5"
 # Forms whose filing makes companyfacts due (SB.11); an XBRL 6-K counts too (see _due).
 REFRESH_FORMS = ("10-K", "10-K/A", "10-Q", "10-Q/A", "10-KT", "10-KT/A", "10-QT", "10-QT/A",
                  "20-F", "20-F/A", "40-F", "40-F/A")  # fmt: skip
@@ -134,7 +135,8 @@ CONCEPTS: tuple[Concept, ...] = (
     Concept("current_liabilities", _gaap("LiabilitiesCurrent") + _ifrs("CurrentLiabilities"), C, I),
     Concept("total_liabilities", _gaap("Liabilities") + _ifrs("Liabilities"), C, I),
     Concept("long_term_debt", _gaap("LongTermDebtNoncurrent",
-            "LongTermDebtAndCapitalLeaseObligations", "LongTermNotesPayable")
+            "LongTermDebtAndCapitalLeaseObligations", "LongTermNotesPayable",
+            "LongTermNotesAndLoans")
             + _ifrs("LongtermBorrowings"), C, I),
     Concept("retained_earnings", _gaap("RetainedEarningsAccumulatedDeficit")
             + _ifrs("RetainedEarnings"), C, I),
@@ -175,7 +177,7 @@ EXTRA_CONCEPTS: tuple[Concept, ...] = (
             "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments")
             + _ifrs("ProfitLossBeforeTax"), C, F),
     Concept("income_cont_ops", _gaap("IncomeLossFromContinuingOperations"), C, F),
-    Concept("debt_current", _gaap("DebtCurrent", "LongTermDebtCurrent")
+    Concept("debt_current", _gaap("DebtCurrent", "LongTermDebtCurrent", "NotesPayableCurrent")
             + _ifrs("CurrentPortionOfLongtermBorrowings"), C, I),
     Concept("short_term_borrowings", _gaap("ShortTermBorrowings"), C, I),
     Concept("commercial_paper", _gaap("CommercialPaper"), C, I),

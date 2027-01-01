@@ -1052,6 +1052,18 @@ def test_commercial_paper_is_debt_unless_a_wider_tag_holds_it(dbs, tags, want12,
     assert ("+ CommercialPaper" in p.debt_text) == named
 
 
+def test_oracle_quarterly_notes_tags_are_debt(dbs):
+    """10-Q of 2026-11-30: no DebtCurrent and no noncurrent debt tag, notes tags only."""
+    engine, _ = dbs
+    c, end = "0000000002", "2026-06-30"
+    inst(engine, c, end, "2026-08-10", LongTermNotesAndLoans=124_927, NotesPayableCurrent=9_924,
+         CashAndCashEquivalentsAtCarryingValue=200)  # fmt: skip
+    d12, _text, _used = gate._debt12(engine, c, TODAY, end, False)
+    assert d12 == 9_924 * M
+    p = debt.Book(engine, c, TODAY).point(end)
+    assert p.total_debt == (124_927 + 9_924) * M and "NotesPayableCurrent" in p.debt_text
+
+
 def test_commercial_paper_beside_the_long_term_total(dbs):
     engine, _ = dbs
     c, end = "0000000002", "2026-06-30"

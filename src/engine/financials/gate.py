@@ -99,7 +99,8 @@ DEBT_CURRENT = Concept(
 )
 LTD_CURRENT = Concept(
     "ltd_current",
-    _g("LongTermDebtCurrent") + (("ifrs-full", "CurrentPortionOfLongtermBorrowings"),),
+    _g("LongTermDebtCurrent", "NotesPayableCurrent")
+    + (("ifrs-full", "CurrentPortionOfLongtermBorrowings"),),
     "currency",
     "instant",
 )
