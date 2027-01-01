@@ -3,7 +3,7 @@
 Items that need your input and are **not** being changed by the audit fixes now running. Nothing here is applied until you answer (D6).
 How to answer: item number plus option letter, e.g. "1a, 2a, 5b". "Rec" marks the recommended option. Everything here sets how the engine reads data; none of it is investment advice.
 
-**Updated 2027-01-01 (live checks):** items 1, 16b and 16k are answered; the rest are open. New: 16k and 16l. **Hold item 5 (moat verdicts)** until the moat check has been re-run on the merged `live-fixes-2` code: INTC and ORCL should change.
+**Updated 2027-01-01 (live checks):** items 1, 4, 16b, 16i and 16k are answered; the rest are open. New: 16k and 16l. **Hold item 5 (moat verdicts)** until the moat check has been re-run on the merged `live-fixes-2` code: INTC and ORCL should change.
 
 **Suggested order:** 1–4 first (they stop wrong or missing readings), then 5 and 6 (they unlock modules), then the rest at your pace.
 
@@ -12,7 +12,7 @@ How to answer: item number plus option letter, e.g. "1a, 2a, 5b". "Rec" marks th
 | 1 | Second backup location | **Answered: Koofr, encrypted, weekly** | Setup and trial |
 | 2 | Slowdown test with too little data | Require a minimum | Yes / no |
 | 3 | S-curve stage rules | Fix both rules; add a captive tag | Yes / no |
-| 4 | Headline when P/E is distorted | Use EV/EBIT | Yes / no |
+| 4 | Headline when P/E is distorted | **Answered: 4a, EV/EBIT; built (D-M08-27)** | — |
 | 5 | 15 moat verdicts (hold until the re-run) | A few at a time, by source | Most research |
 | 6 | Peer sets, including Micron's | Lists below | Medium |
 | 7 | 8 company stages | INFQ and SPCX first | Short |
@@ -59,7 +59,7 @@ Sales of 100, 50, 95 read "declining" in a year that grew 90%. Sales of 100, 150
 *Link:* [Intel FY2025 10-K](https://www.sec.gov/Archives/edgar/data/50863/000005086326000011/intc-20251227.htm)
 
 ## 4. Headline measure when P/E is distorted (AUD-28)
-Gains on shareholdings count in net income. On 2026-10-16 AMZN read 20.1× P/E beside 28.9× EV/EBIT; GOOG read 17.0× beside 26.9×. A warning label is being added now; this is about the headline.
+**Answered 2027-01-01: a. Built (D-M08-27).** Gains on shareholdings count in net income. On 2026-10-16 AMZN read 20.1× P/E beside 28.9× EV/EBIT; GOOG read 17.0× beside 26.9×. A warning label is being added now; this is about the headline.
 
 - **a. Use EV/EBIT as the headline when net income exceeds operating income; keep P/E visible (Rec).** Pros: compares like with like; works outside tech (D32). Cons: the headline can switch between quarters and break its own history; a smaller gain stays below the trigger.
 - **b. Strip the gains out of P/E.** Pros: keeps a P/E. Cons: needs tax assumptions and tags that companies use differently.
@@ -223,7 +223,7 @@ No decision needed yet, and no free source with full history was confirmed.
 | **f. Unused amounts in guidance sentences:** only ambiguous ones go to review | Keep as built | Your queue is already full | A few guides may be missed unseen | Queue all of them |
 | **g. "Keep other" answers** cannot be reopened | Allow reopening | You can correct a slip | A little work | Leave final |
 | **h. Old analyst-revision rows** keep the wrong sign for loss-making names (INFQ) | Correct them once from the stored snapshots | History is right | One rewrite of computed rows; no decision of yours is touched | Leave; new weeks are right |
-| **i. Preferred stock in enterprise value.** MSTR's counts at its carrying value. **Boeing, Marvell and Alphabet** have preferred outstanding but state no carrying value, so their EV measures are missing; Boeing and Marvell fall back to P/S as headline (valuation check 2027-01-01) | Use the liquidation preference when stated | Closer to what holders are owed; would bring EV back for the three where it is tagged | Needs one tag check on your data; a convertible issue deep in the money is worth more than its preference | Leave, labelled |
+| **i. Preferred stock in enterprise value** — **answered 2027-01-01: yes, built (D-M08-26).** MSTR's counts at its carrying value. **Boeing, Marvell and Alphabet** have preferred outstanding but state no carrying value, so their EV measures are missing; Boeing and Marvell fall back to P/S as headline (valuation check 2027-01-01) | Use the liquidation preference when stated | Closer to what holders are owed; would bring EV back for the three where it is tagged | Needs one tag check on your data; a convertible issue deep in the money is worth more than its preference | Leave, labelled |
 | **j. Whole-company curves (M03)** may mix figures from before and after a restatement | Leave out the earlier years, as segment curves do | One basis per curve | Shorter history | Keep, with a mark |
 | **k. A Form 4 correction that lists no trades** (MU, director Wright) — **answered 2027-01-01: drop if the balance proves it; built (D-M07-26)**. Printed 2027-01-01: its footnote says the December 21–23 sales were rescinded by the broker, and its balance is back at 23,333 shares, the figure before those sales; the new form is the corrected sale of December 29 | Drop the original's trades when a 4/A with no trades names that form's filing date and period, and its share balance equals the balance before those trades. Otherwise keep both and name the case in the run report | MU reads $3.92M of selling, not $7.83M; the balance proves the reversal, no wording is guessed | A rescission without a matching balance stays counted until you see the report line | Leave both counted |
 | **l. Customer deposits** can be two quarters old and still carry a "more than doubled" mark (MRVL, May) | Judge age against the newest report, as order backlog is | One rule for both lines | A few names lose the line until they report it again | Leave, the date is shown |

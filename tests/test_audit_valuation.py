@@ -1,4 +1,4 @@
-"""Audit fixes in M08 (docs/M08_VALUATION.md D-M08-19…): AUD-5, 28, 29, 31, 48, 56, 57."""
+"""Audit fixes in M08 (docs/M08_VALUATION.md D-M08-19…27): AUD-5, 28, 29, 31, 48, 56, 57."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 import pytest
 
 from engine.themes import tiers
-from engine.valuation import estimates, step
+from engine.valuation import estimates, params, step
 from engine.valuation.asof import Known
 from engine.valuation.measures import snapshot
 from tests.test_valuation import (
@@ -103,10 +103,10 @@ def test_the_pass_corrects_a_stored_wrong_sign_row_and_leaves_older_weeks(dbs):
     assert got == {(DAY, -100.0, "down"), ("2026-10-02", 100.0, "up")}
 
 
-# --- AUD-28: the label "non-operating earnings" (the headline does not change) ---
+# --- AUD-28: "non-operating earnings" and the EV/EBIT headline (owner 4a, D-M08-27) ---
 
 
-def test_net_income_above_operating_income_is_labelled_the_headline_stays(dbs):
+def test_net_income_above_operating_income_moves_the_headline_to_ev_ebit(dbs):
     engine, _ = dbs
     a = "0000000601"
     annual_co(engine, a, "GAIN", [base(2024), base(2025, oi=94, ni=134)], close=100.0)
@@ -117,14 +117,44 @@ def test_net_income_above_operating_income_is_labelled_the_headline_stays(dbs):
         assert "non-operating earnings: net income 134M exceeds operating income 94M" in (
             rows[sig].method
         )
-    assert r.headline.measure == "val_pe_ttm"
-    assert r.headline.value == pytest.approx(100 / 1.34)
+    assert r.headline.measure == "val_ev_ebit" and r.route.beside == "val_pe_ttm"
+    assert r.headline.value == pytest.approx((10000 + 300 - 200) / 94)
+    assert rows["val_pe_ttm"].value == pytest.approx(100 / 1.34)  # still shown (D10)
+    assert "beside: P/E TTM (GAAP)" in rows["valuation_multiple"].method
+    assert r.headline_pctile is r.pctiles["val_ev_ebit"]
     assert "non-operating earnings" not in rows["val_ev_ebit"].method
     assert "non-operating earnings" in step.line(r)
     b = "0000000602"
     annual_co(engine, b, "PLAIN", [base(2024), base(2025)])
+    confirm_stage(engine, b, "mature")
     r = step.evaluate(engine, "PLAIN", b, DAY, TODAY, P, NO_MODELS, with_peers=False)
     assert all("non-operating earnings" not in o.method for o in r.rows)
+    assert r.headline.measure == "val_pe_ttm"
+
+
+def test_a_distorted_pe_stays_the_headline_when_ev_ebit_is_missing_or_the_owner_chose_it(dbs):
+    engine, _ = dbs
+    a = "0000000603"
+    annual_co(engine, a, "NOEV", [base(2024), base(2025, oi=94, ni=134, debt=None)], close=100.0)
+    confirm_stage(engine, a, "mature")
+    r = step.evaluate(engine, "NOEV", a, DAY, TODAY, P, NO_MODELS, with_peers=False)
+    assert r.headline.measure == "val_pe_ttm" and "EV/EBIT is missing: P/E kept" in r.route.why
+    b = "0000000604"
+    annual_co(engine, b, "OWNS", [base(2024), base(2025, oi=94, ni=134)], close=100.0)
+    confirm_stage(engine, b, "mature")
+    own = {"ticker": "OWNS", "headline": "val_pe_ttm", "reason": "test"}
+    p = params.parse({"version": "v1", "company": [own]})
+    r = step.evaluate(engine, "OWNS", b, DAY, TODAY, p, NO_MODELS, with_peers=False)
+    assert r.headline.measure == "val_pe_ttm" and r.route.basis == "owner override"
+
+
+def test_a_profit_made_only_outside_operations_has_no_headline_multiple(dbs):
+    engine, _ = dbs
+    a = "0000000605"
+    annual_co(engine, a, "LOSSOP", [base(2024), base(2025, oi=-20, ni=134)], close=100.0)
+    confirm_stage(engine, a, "mature")
+    r = step.evaluate(engine, "LOSSOP", a, DAY, TODAY, P, NO_MODELS, with_peers=False)
+    assert r.headline.measure == "val_ev_ebit" and r.headline.text == "not_meaningful"
 
 
 def test_the_label_is_a_note_on_the_tab(tmp_path, monkeypatch):
@@ -161,9 +191,10 @@ def pref_co(engine, cik, **tags):
     for tag, v in tags.items():
         flow = "Dividends" in tag
         shares = "Shares" in tag
+        per = tag.endswith(("LiquidationPreference", "PerShare")) and v < 1  # $ a share ÷ 1M
         fact(
             engine, cik, tag, "2025-01-01" if flow else None, "2025-12-31", v * M, "2026-02-15",
-            unit="shares" if shares else "USD", acc=acc,
+            unit="USD/shares" if per else "shares" if shares else "USD", acc=acc,
         )  # fmt: skip
     return snapshot(Known(engine, cik, TODAY), DAY)
 
@@ -191,6 +222,40 @@ def test_preferred_known_but_without_a_carrying_value_makes_ev_incomplete(dbs):
     assert s.m("val_ev_sales").missing.startswith("EV incomplete (preferred")
     s = pref_co(engine, "0000000613", PreferredStockSharesOutstanding=5)
     assert s.ev is None and "5,000,000 preferred shares outstanding" in s.ev_missing
+
+
+def test_preferred_without_a_carrying_value_takes_the_stated_liquidation_preference(dbs):
+    engine, _ = dbs
+    total = "PreferredStockLiquidationPreferenceValue"
+    plain = 5000 + 300 - 200
+    s = pref_co(engine, "0000000618", DividendsPreferredStock=70, **{total: 5750})
+    assert s.ev == pytest.approx((plain + 5750) * M)
+    assert "+ preferred 5,750M (liquidation preference)" in s.ev_text
+    assert "preferred has no carrying value at 2025-12-31" in s.ev_text
+    # $1,000 a share × 2M shares, when no total is stated
+    per = {"PreferredStockLiquidationPreference": 1000 / M}
+    s = pref_co(engine, "0000000619", PreferredStockSharesOutstanding=2, **per)
+    assert s.ev == pytest.approx((plain + 2000) * M)
+    assert "1,000.00 a share × 2,000,000 preferred shares" in s.ev_text
+    # a carrying value wins over the preference; no preferred outstanding → nothing added
+    s = pref_co(engine, "0000000620", PreferredStockValue=900, **{total: 1200})
+    assert s.ev == pytest.approx((plain + 900) * M)
+    s = pref_co(engine, "0000000621", PreferredStockSharesOutstanding=0, **{total: 1200})
+    assert s.ev == pytest.approx(plain * M)
+    # a preference per share without a share count at that date gives no amount
+    s = pref_co(engine, "0000000622", DividendsPreferredStock=70, **per)
+    assert s.ev is None and "no liquidation preference stated" in s.ev_missing
+
+
+def test_an_older_liquidation_preference_is_named_never_carried_forward(dbs):
+    engine, _ = dbs
+    a = "0000000623"
+    pref_co(engine, a, DividendsPreferredStock=70)
+    fact(engine, a, "PreferredStockLiquidationPreferenceValue", None, "2024-12-31", 5750 * M,
+         "2025-02-15", acc=f"{a}-25-021504")  # fmt: skip
+    s = snapshot(Known(engine, a, TODAY), DAY)
+    assert s.ev is None
+    assert "liquidation preference last stated 5,750M at 2024-12-31" in s.ev_missing
 
 
 def test_no_preferred_and_unidentified_temporary_equity_leave_ev_as_it_was(dbs):
