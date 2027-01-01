@@ -185,7 +185,7 @@ Ten items a week are shared by all kinds, so the weekly news digest is dropped (
 | Point | Recommended | Pros | Cons | Alternative |
 |---|---|---|---|---|
 | **Insider clusters.** Three Boeing directors bought within weeks; not counted, as only "opportunistic" buyers qualify | Show a separate "any 3 open-market buyers in 90 days" line, no vote yet | Nothing is missed; evidence builds up | One more line to read | Let it vote: stronger, but the research disagrees on whether outsiders can still profit |
-| **Cyclical flag** covers 10 of 19 names | Need two sign changes, or one plus the margin range; use the latest 10 years | Drops one-off loss years | May miss a real cyclical with a short history | Override names by hand, as you did for AMZN |
+| **Cyclical flag** covers 10 of 19 names — **answered 2027-01-01: yes, built (D-M08-28)** | Need two sign changes, or one plus the margin range; use the latest 10 years | Drops names whose margin only rose (corrected: a one-off loss year is two sign changes and still flags) | May miss a real cyclical with a short history | Override names by hand, as you did for AMZN |
 | **`capex_demand`** can only add, never subtract | Neutral when growth-capex return reads DILUTING | Stops rewarding poor spending (MSFT today) | Early build-outs look diluting | A −1 vote: symmetric, but no source yet |
 | **`steep`** (NVDA at +68%) has no vote | Treat as accelerating (+1) | Fastest growth no longer counts as blank | Steep growth is often near its peak | 0 with a "check for a peak" label |
 | **`band_z`** follows the whole market | Add a second band relative to SPY, beside the first | Separates stock moves from market moves | Two numbers to read | Replace the first: simpler, but loses the plain price range |

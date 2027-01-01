@@ -15,7 +15,7 @@ import pytest
 from engine.financials import models
 from engine.financials import nep as nep_mod
 from engine.signals import Source, write_signal
-from engine.valuation import params, pctile, route, step
+from engine.valuation import cyclical, params, pctile, route, step
 from engine.valuation.asof import Known
 from engine.valuation.measures import STANDARD_KEYS, snapshot
 from engine.valuation.params import Params
@@ -725,6 +725,26 @@ def test_one_loss_year_industrial_flags_and_the_owner_override_clears_it(dbs):
     r = step.evaluate(engine, "INDU", a, "2026-10-09", TODAY, p, NO_MODELS, with_peers=False)
     assert r.flag.cyclical is False and r.route.measure == "val_pe_ttm"
     assert r.headline.value == pytest.approx(50.0 / 0.7)
+
+
+@pytest.mark.parametrize(
+    ("eps", "margins", "want"),
+    [
+        ([1] * 10, [16] * 5 + [62] * 5, False),  # margin only rose (NVDA, AVGO)
+        ([-1] * 7, [-90] * 3 + [-20] * 4, False),  # never earned (RIVN)
+        ([-1] * 4 + [1] * 6, [-10] * 4 + [10] * 6, False),  # one turn to profit, 20 pp
+        ([-1] * 4 + [1] * 6, [-14] * 4 + [17] * 6, True),  # one turn plus 31 pp (TSLA)
+        ([1] * 4 + [-1] + [1] * 5, [10] * 10, True),  # one loss year = two sign changes
+        ([-1] + [1] * 10, [-90] + [10] * 10, False),  # the change is older than 10 years
+        ([1, -1, 1, -1], [10] * 4, None),  # fewer than 5 years
+    ],
+)
+def test_cyclical_needs_two_sign_changes_or_one_plus_the_margin_range(eps, margins, want):
+    ys = [
+        nep_mod.Year(f"{2000 + i}-12-31", 100.0, float(m), e * 5.0, eps=float(e))
+        for i, (e, m) in enumerate(zip(eps, margins, strict=True))
+    ]
+    assert cyclical.flag(ys, P).computed is want
 
 
 def test_low_margin_cyclical_retailer_is_not_flagged_but_shows_both_tests(dbs):
