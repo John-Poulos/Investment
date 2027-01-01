@@ -3,6 +3,8 @@
 Items that need your input and are **not** being changed by the audit fixes now running. Nothing here is applied until you answer (D6).
 How to answer: item number plus option letter, e.g. "1a, 2a, 5b". "Rec" marks the recommended option. Everything here sets how the engine reads data; none of it is investment advice.
 
+**Updated 2027-01-01 (live checks):** items 1 and 16b are answered; the rest are open. New: 16k and 16l. **Hold item 5 (moat verdicts)** until the moat check has been re-run on the merged `live-fixes-2` code: INTC and ORCL should change.
+
 **Suggested order:** 1–4 first (they stop wrong or missing readings), then 5 and 6 (they unlock modules), then the rest at your pace.
 
 | # | Item | Recommended | Your effort |
@@ -11,7 +13,7 @@ How to answer: item number plus option letter, e.g. "1a, 2a, 5b". "Rec" marks th
 | 2 | Slowdown test with too little data | Require a minimum | Yes / no |
 | 3 | S-curve stage rules | Fix both rules; add a captive tag | Yes / no |
 | 4 | Headline when P/E is distorted | Use EV/EBIT | Yes / no |
-| 5 | 15 moat verdicts | A few at a time, by source | Most research |
+| 5 | 15 moat verdicts (hold until the re-run) | A few at a time, by source | Most research |
 | 6 | Peer sets, including Micron's | Lists below | Medium |
 | 7 | 8 company stages | INFQ and SPCX first | Short |
 | 8 | AVGO and ORCL: channel and tier | Set channels, promote both | Yes / no |
@@ -81,19 +83,19 @@ Until a name has a verdict, its first multi-year entry stays blocked. The engine
 | GOOG | NARROW candidate (10 of 10) | Do AI assistants weaken search within your band? |
 | META | NARROW candidate (10 of 10) | Does the network hold as users move between apps? |
 | AMZN | NARROW candidate (10 of 10) | Judge AWS and retail separately: which carries the moat? |
-| NVDA | NARROW candidate (8 of 8) | How fast can custom chips and rival software catch up? |
-| AVGO | NARROW candidate (7 of 9) | Are its few large chip customers locked in or able to switch? |
+| NVDA | NARROW candidate (10 of 10) | How fast can custom chips and rival software catch up? |
+| AVGO | NARROW candidate (8 of 10) | Are its few large chip customers locked in or able to switch? |
 | MU | NARROW candidate (7 of 10) | Is a three-supplier market a moat, or a cycle? CXMT's progress? |
-| TSLA | NARROW candidate (6 of 10) | What do rivals lack that takes more than 3 years? |
+| TSLA | NARROW candidate (5 of 10) | What do rivals lack that takes more than 3 years? |
 | BA | NONE (4 of 10) | Returns are weak, but how long would a new entrant need? |
-| INTC | UNRATED (6 usable years; cash data gap) | Is x86 still protected, given AMD and Arm? |
-| GFS | UNRATED (5 years) | Do specialty processes and location hold customers? |
+| INTC | UNRATED (5 of 6; cash gap fixed by D-M04-125, will change at the re-run) | Is x86 still protected, given AMD and Arm? |
+| GFS | UNRATED (2 of 5) | Do specialty processes and location hold customers? |
 | MRVL | UNRATED (0 of 5) | Do design wins renew, or are they re-bid each generation? |
-| ORCL | UNRATED (2 years) | Database switching costs against cloud competition and debt |
+| ORCL | UNRATED (2 years; recent years should return at the re-run, D-M04-123) | Database switching costs against cloud competition and debt |
 | RIVN | UNRATED (0 of 4) | Is there a source at all yet? |
 | SPCX | No proposal: no data stored (no queue item yet) | Launch cost lead: how many years, and shown by what? |
 
-The proposals may move after the fixes: AUD-11 (missing short-term investments) distorts MSFT's returns.
+Counts from the moat check of 2027-01-01. AUD-11 is fixed: MSFT's median ROIC now reads 73%.
 *Link:* [Morningstar: five moat sources and how ratings work](https://www.morningstar.com/business/insights/blog/equity-economic-moat-ratings). Morningstar uses 10 and 20 years, stricter than your bands.
 
 ## 6. Peer sets
@@ -223,6 +225,8 @@ No decision needed yet, and no free source with full history was confirmed.
 | **h. Old analyst-revision rows** keep the wrong sign for loss-making names (INFQ) | Correct them once from the stored snapshots | History is right | One rewrite of computed rows; no decision of yours is touched | Leave; new weeks are right |
 | **i. MSTR's preferred stock** counts at par in enterprise value | Use the liquidation preference when stated | Closer to what holders are owed | Needs one tag check on your data | Leave, labelled |
 | **j. Whole-company curves (M03)** may mix figures from before and after a restatement | Leave out the earlier years, as segment curves do | One basis per curve | Shorter history | Keep, with a mark |
+| **k. A Form 4 correction that lists no trades**, followed by a new form with the same trades (MU, director Wright, filed 2026-12-31) | Decide after the three forms are printed (`scripts/print_form4.py`); a rule will be proposed then | The evidence comes first | MU shows $7.83M of selling, probably $3.92M, until then | Leave both counted |
+| **l. Customer deposits** can be two quarters old and still carry a "more than doubled" mark (MRVL, May) | Judge age against the newest report, as order backlog is | One rule for both lines | A few names lose the line until they report it again | Leave, the date is shown |
 
 **Two checks on the SEC site** (the engine now treats stored filing times as UTC; that was inferred from your logs). Open each filing's index page and read "Accepted":
 - [Micron 0000723125-26-000018](https://www.sec.gov/Archives/edgar/data/723125/000072312526000018/0000723125-26-000018-index.htm): expected about 16:02.
