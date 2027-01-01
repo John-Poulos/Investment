@@ -39,7 +39,8 @@ CACHE_TTL_S = 6 * 3600
 # facts-2 (M04 Part 1a): share series, sbc, public float, `da` and `ppe_net` fixes, tag
 # marks. Series are rebuilt from stored `fact` rows (no download): `rebuild_series`.
 # facts-3 (D-M04-116): a quarter derived from year-to-date values needs one tag for both.
-PARSER_VERSION = "facts-3"
+# facts-4 (D-M04-121): long-term debt under Oracle's notes tag and the IFRS borrowings tags.
+PARSER_VERSION = "facts-4"
 # Forms whose filing makes companyfacts due (SB.11); an XBRL 6-K counts too (see _due).
 REFRESH_FORMS = ("10-K", "10-K/A", "10-Q", "10-Q/A", "10-KT", "10-KT/A", "10-QT", "10-QT/A",
                  "20-F", "20-F/A", "40-F", "40-F/A")  # fmt: skip
@@ -133,7 +134,8 @@ CONCEPTS: tuple[Concept, ...] = (
     Concept("current_liabilities", _gaap("LiabilitiesCurrent") + _ifrs("CurrentLiabilities"), C, I),
     Concept("total_liabilities", _gaap("Liabilities") + _ifrs("Liabilities"), C, I),
     Concept("long_term_debt", _gaap("LongTermDebtNoncurrent",
-            "LongTermDebtAndCapitalLeaseObligations"), C, I),
+            "LongTermDebtAndCapitalLeaseObligations", "LongTermNotesPayable")
+            + _ifrs("LongtermBorrowings"), C, I),
     Concept("retained_earnings", _gaap("RetainedEarningsAccumulatedDeficit")
             + _ifrs("RetainedEarnings"), C, I),
     Concept("equity", _gaap("StockholdersEquity",
@@ -173,10 +175,11 @@ EXTRA_CONCEPTS: tuple[Concept, ...] = (
             "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments")
             + _ifrs("ProfitLossBeforeTax"), C, F),
     Concept("income_cont_ops", _gaap("IncomeLossFromContinuingOperations"), C, F),
-    Concept("debt_current", _gaap("DebtCurrent", "LongTermDebtCurrent"), C, I),
+    Concept("debt_current", _gaap("DebtCurrent", "LongTermDebtCurrent")
+            + _ifrs("CurrentPortionOfLongtermBorrowings"), C, I),
     Concept("short_term_borrowings", _gaap("ShortTermBorrowings"), C, I),
     Concept("commercial_paper", _gaap("CommercialPaper"), C, I),
-    Concept("long_term_debt_total", _gaap("LongTermDebt"), C, I),
+    Concept("long_term_debt_total", _gaap("LongTermDebt") + _ifrs("Borrowings"), C, I),
     Concept("debt_due_y1", _gaap(f"{_MATURITY}InNextTwelveMonths"), C, I),
     Concept("debt_due_y2", _gaap(f"{_MATURITY}InYearTwo"), C, I),
     Concept("debt_due_y3", _gaap(f"{_MATURITY}InYearThree"), C, I),

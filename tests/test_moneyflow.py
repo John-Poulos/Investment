@@ -651,6 +651,30 @@ def test_inferred_quarter_far_from_an_approximate_recipe_is_doubtful(dbs):
     assert (a.source, a.status, a.shown) == ("recipe", "doubtful statement", 35.8e9)
 
 
+@pytest.mark.parametrize(
+    ("stated_value", "status", "shown"),
+    [
+        (34.9e9, "approximate", 34.9e9),  # finance leases on top of the PP&E payments
+        (77.6e9, "doubtful statement", 19.4e9),  # a year read as the quarter
+        (10e9, "doubtful statement", 19.4e9),  # below a lower bound
+    ],
+)
+def test_inferred_quarter_above_a_recipe_that_leaves_parts_out(dbs, stated_value, status, shown):
+    """Live run 117: Microsoft's total with finance leases read as a misread sentence."""
+    engine, _ = dbs
+    _entity(engine)
+    _msft_like(engine, 19.4e9)
+    engine.execute(
+        "INSERT INTO capex_stated (cik, accession, filename, origin, grade, period, period_how, "
+        "kind, value, stated_on, quote, quote_start, quote_end, parser_version) VALUES "
+        "(?, 'AV-1', 'c', 'call', 'B', 'FY2026 Q4', 'call quarter', 'point', ?, "
+        "'2026-07-29', 'q', 0, 1, 't')", (CIK, stated_value),
+    )  # fmt: skip
+    clause = "including the lease reclassification impact from the useful life update"
+    a = actual_for(Book(engine, CIK), "FY2026 Q4", clause)
+    assert (a.status, a.shown) == (status, shown)
+
+
 def test_guide_without_its_definition_uses_the_nearest_known_clause(meta):
     engine, _ = meta
     engine.execute("DELETE FROM capex_stated")

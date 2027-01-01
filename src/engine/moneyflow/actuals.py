@@ -49,6 +49,9 @@ TOLERANCE = 0.01  # reconciled within 1%
 # An exact recipe this far from a stated figure means the sentence was misread (live check:
 # a fiscal-year figure taken as a quarter), not that the recipe is wrong: the recipe stays.
 MISREAD = 0.25
+# A recipe known to leave parts out (a clause it cannot map, a term with no value) is a lower
+# bound: a stated total above it is expected. Twice the recipe is a half-year or a year figure.
+MISREAD_TIMES = 2.0
 PPE = "us-gaap:PaymentsToAcquirePropertyPlantAndEquipment"
 PRODUCTIVE = "us-gaap:PaymentsToAcquireProductiveAssets"
 LEASE_PRINCIPAL = "us-gaap:FinanceLeasePrincipalPayments"
@@ -76,6 +79,7 @@ class Recipe:
     approximate: bool = False
     fallback: str | None = None  # replaces plus[0] when it has no value (labelled broader)
     source: str = "clause"  # clause | override | default
+    unmapped: bool = False  # the company's clause names something the recipe does not read
 
 
 @dataclass(frozen=True)
@@ -85,6 +89,7 @@ class RecipeValue:
     note: str  # "", "approximate: excludes …", "fallback: … (broader)"
     how: str  # tags and periods used
     recipe: Recipe
+    incomplete: bool = False  # known to leave parts of the company's definition out
 
 
 def name_of(term: str) -> str:
@@ -128,6 +133,7 @@ def recipe_for(clause: str | None, override: dict[str, Any] | None = None) -> Re
             (PPE,),
             approximate=True,
             fallback=PRODUCTIVE,
+            unmapped=True,
         )
     return Recipe("ppe", "PP&E payments", (PPE,), fallback=PRODUCTIVE, source="default")
 
@@ -172,7 +178,14 @@ def compute(book: Book, recipe: Recipe, span: Span) -> RecipeValue | None:
     if missing:
         notes.append("approximate: excludes " + ", ".join(missing))
     approximate = recipe.approximate or bool(missing) or bool(notes and "fallback" in notes[0])
-    return RecipeValue(total, approximate, "; ".join(notes), "; ".join(how), recipe)
+    return RecipeValue(
+        total,
+        approximate,
+        "; ".join(notes),
+        "; ".join(how),
+        recipe,
+        incomplete=recipe.unmapped or bool(missing and recipe.plus[1:] and not recipe.minus),
+    )
 
 
 @dataclass(frozen=True)
@@ -230,7 +243,10 @@ def actual_for(
     if abs(gap) <= TOLERANCE and not rv.approximate:
         return Actual(label, rv.value, "recipe", "reconciled", rv, st, gap)
     # a period taken from the call is an inference: far off even an approximate recipe, doubt it
-    if abs(gap) > MISREAD and (not rv.approximate or st.period_how == "call quarter"):
+    far = abs(gap) > MISREAD
+    if far and gap < 0 and rv.incomplete:
+        far = st.value >= MISREAD_TIMES * rv.value
+    if far and (not rv.approximate or st.period_how == "call quarter"):
         return Actual(label, rv.value, "recipe", "doubtful statement", rv, st, gap)
     status = "approximate" if rv.approximate else "gap"
     return Actual(label, st.value, "stated", status, rv, st, gap)

@@ -62,7 +62,7 @@ CLUSTER_DAYS = 90  # MY cluster window
 CLUSTER_MIN = 3  # † distinct opportunistic buyers
 WINDOWS = (("MY", "12 months"), ("PT", "3 months"), ("ST", "30 days"))
 NET_TEXTS = ("net_buy", "net_sell", "plan_only", "none")
-RULES = "m07-2"  # row rules: a change recomputes every company once (D-M07-22…25)
+RULES = "m07-3"  # row rules: a change recomputes every company once (D-M07-22…25)
 CONFIG = Path(__file__).resolve().parents[3] / "config" / "ownership.toml"
 BUY_FLOOR_USD = 10_000.0  # † D-M07-17: buys under this priced $ are recorded, not alerted
 # refresh_state `m07_alert:<cik>:<day>` details: an alert, or a baseline with its reason

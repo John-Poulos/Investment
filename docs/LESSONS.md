@@ -119,3 +119,4 @@ Updated: 2026-10-13 · Read at the start of every module build. One line each, w
 - A tag added to a sum needs a check that it is not the same line tagged twice (preferred stock in EV).
 - `git stash` is shared by all worktrees: never use it while agents work in parallel.
 - Two branches that each pass can fail together: run the full suite on the combined branch.
+- A "missing" rule needs the company's real tags before it goes live: list them (`scripts/probe_debt_tags.py`) instead of guessing; the same listing showed debt under tags nobody read (D-M04-120, -121).

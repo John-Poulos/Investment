@@ -1051,6 +1051,11 @@ def test_aud27_security_kind(title, kind):
     assert rows.security_kind(title) == kind
 
 
+def test_common_title_with_a_number_typed_onto_it():
+    """Live run 117: a Strategy sale filed as "Class A Common1024.00 Stock"."""
+    assert rows.security_kind("Class A Common1024.00 Stock") == "common"
+
+
 def _titled(xml: bytes, title: str) -> bytes:
     return xml.replace(b"<value>Common Stock</value>", f"<value>{title}</value>".encode())
 
@@ -1205,7 +1210,7 @@ def test_new_row_rules_recompute_once_and_report_removed_days(dbs):
         "UPDATE refresh_state SET detail = '{\"forms\": 1}' WHERE name LIKE 'm07_pass:%'"
     )
     lines = step.run_local_part(engine, {"XSEM": XSEM}, NOW)
-    assert any("row rules m07-2" in x and "XSEM" in x for x in lines)
+    assert any("row rules m07-3" in x and "XSEM" in x for x in lines)
     assert any("day rows removed" in x and "insider_buy 2026-09-29" in x for x in lines)
     assert signals(engine, XSEM, "insider_buy") == []
     again = step.run_local_part(engine, {"XSEM": XSEM}, NOW)

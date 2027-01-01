@@ -1034,6 +1034,7 @@ def test_missing_inputs_and_a_run_for_a_past_day_remove_nothing(dbs):
     [
         (dict(LongTermDebtCurrent=100, CommercialPaper=60), 160, 1060),  # AAPL's tags
         (dict(LongTermDebtCurrent=100, CommercialPaper=60, ShortTermBorrowings=70), 170, 1070),
+        (dict(LongTermDebtCurrent=100, ShortTermBorrowings=100), 100, 1000),  # one debt, two tags
         (dict(DebtCurrent=160, CommercialPaper=60), 160, 1060),  # inside DebtCurrent (D-M04-33)
         (dict(CommercialPaper=60), 60, 960),
     ],
