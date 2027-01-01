@@ -11,7 +11,7 @@ peer_min = 5               # † confirmed peers with stored prices for the peer
 close_tolerance_days = 5   # close on or before the date, up to 5 days (rule 1)
 
 [cyclical]
-# R6 flag (D-M08-28, rule 5): 2 EPS sign changes, or 1 plus the operating-margin range, over the window
+# R6 flag (D-M08-29, rule 5): 2 loss periods (EPS), or 1 plus the operating-margin range, over the window
 years = 10                 # last 10 fiscal years
 min_years = 5              # fewer → not computed
 margin_range_pp = 30.0     # † max − min operating margin, percentage points

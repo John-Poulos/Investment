@@ -704,9 +704,9 @@ def test_dividend_yield_zero_with_a_full_year_missing_with_short_bars_split_scal
 # --- D32: non-tech synthetic companies ---
 
 
-def test_one_loss_year_industrial_flags_and_the_owner_override_clears_it(dbs):
-    """A steady industrial with one loss year (a 2020 shutdown): the EPS test flags it; the
-    margin range (-2% to 12%) does not. D32: the rule's evidence is one memory company."""
+def test_one_loss_year_does_not_flag_two_loss_periods_do_and_the_override_clears(dbs):
+    """A steady industrial with one loss year (a 2020 shutdown) is not cyclical (D-M08-29); a
+    second, separate loss year flags it, and the owner override clears the flag."""
     engine, _ = dbs
     a = "0000000201"
     ys = [base(y, oi=100 + 2 * (y - 2016), ni=70, eps=0.7) for y in range(2016, 2026)]
@@ -714,15 +714,23 @@ def test_one_loss_year_industrial_flags_and_the_owner_override_clears_it(dbs):
     annual_co(engine, a, "INDU", ys, sic="3560")
     confirm_stage(engine, a, "mature")
     r = step.evaluate(engine, "INDU", a, "2026-10-09", TODAY, P, NO_MODELS, with_peers=False)
-    assert r.flag.computed is True and "FY2019 +0.70 → FY2020 -0.30" in r.flag.eps_test
-    assert "→ no" in r.flag.margin_test and r.route.measure == "val_ev_nebit"
+    assert r.flag.computed is False and "FY2019 +0.70 → FY2020 -0.30" in r.flag.eps_test
+    assert "loss periods 1," in r.flag.eps_test and "→ no" in r.flag.margin_test
+    assert r.route.measure == "val_pe_ttm"
+    a = "0000000203"
+    ys[7] = base(2023, oi=-20, ni=-30, eps=-0.3)
+    annual_co(engine, a, "INDU2", ys, sic="3560")
+    confirm_stage(engine, a, "mature")
+    r = step.evaluate(engine, "INDU2", a, "2026-10-09", TODAY, P, NO_MODELS, with_peers=False)
+    assert r.flag.computed is True and "loss periods 2," in r.flag.eps_test
+    assert r.route.measure == "val_ev_nebit"
     p = params.parse(
         {
             "version": "v1",
-            "company": [{"ticker": "INDU", "cyclical": False, "reason": "2020 shutdown only"}],
+            "company": [{"ticker": "INDU2", "cyclical": False, "reason": "two one-off years"}],
         }
     )
-    r = step.evaluate(engine, "INDU", a, "2026-10-09", TODAY, p, NO_MODELS, with_peers=False)
+    r = step.evaluate(engine, "INDU2", a, "2026-10-09", TODAY, p, NO_MODELS, with_peers=False)
     assert r.flag.cyclical is False and r.route.measure == "val_pe_ttm"
     assert r.headline.value == pytest.approx(50.0 / 0.7)
 
@@ -734,12 +742,16 @@ def test_one_loss_year_industrial_flags_and_the_owner_override_clears_it(dbs):
         ([-1] * 7, [-90] * 3 + [-20] * 4, False),  # never earned (RIVN)
         ([-1] * 4 + [1] * 6, [-10] * 4 + [10] * 6, False),  # one turn to profit, 20 pp
         ([-1] * 4 + [1] * 6, [-14] * 4 + [17] * 6, True),  # one turn plus 31 pp (TSLA)
-        ([1] * 4 + [-1] + [1] * 5, [10] * 10, True),  # one loss year = two sign changes
+        ([1] * 4 + [-1] + [1] * 5, [10] * 10, False),  # one loss year (AMZN)
+        ([1] + [-1] * 5 + [1], [16] + [-12.6] * 5 + [16], False),  # 5 years, 28.6 pp (MRVL)
+        ([1] * 8 + [-1] + [1], [30] * 8 + [-37] + [30], True),  # one loss year, 67 pp (MU)
+        ([-1] * 3 + [1] * 2 + [-1] + [1], [10] * 7, True),  # two loss periods (GFS)
+        ([1, 1, -1, 1, 1, -1], [10] * 6, True),  # the second period is still open
         ([-1] + [1] * 10, [-90] + [10] * 10, False),  # the change is older than 10 years
         ([1, -1, 1, -1], [10] * 4, None),  # fewer than 5 years
     ],
 )
-def test_cyclical_needs_two_sign_changes_or_one_plus_the_margin_range(eps, margins, want):
+def test_cyclical_needs_two_loss_periods_or_one_plus_the_margin_range(eps, margins, want):
     ys = [
         nep_mod.Year(f"{2000 + i}-12-31", 100.0, float(m), e * 5.0, eps=float(e))
         for i, (e, m) in enumerate(zip(eps, margins, strict=True))

@@ -15,7 +15,7 @@ How to answer: item number plus option letter, e.g. "1a, 2a, 5b". "Rec" marks th
 | 4 | Headline when P/E is distorted | **Answered: 4a, EV/EBIT; built (D-M08-27)** | — |
 | 5 | 15 moat verdicts (hold until the re-run) | A few at a time, by source | Most research |
 | 6 | Peer sets, including Micron's | Lists below | Medium |
-| 7 | 8 company stages | INFQ and SPCX first | Short |
+| 7 | 8 company stages (NVDA, RIVN done; 6 left) | INFQ and SPCX first | Short |
 | 8 | AVGO and ORCL: channel and tier | Set channels, promote both | Yes / no |
 | 9 | INFQ moat routing | Treat as unrated | Yes / no |
 | 10 | Deepening losses | Margin test, information only at first | Yes / no |
@@ -127,6 +127,8 @@ Peers decide whether a slowdown is the industry's or the company's own. The indu
 *Links:* [SK hynix prospectus](https://www.sec.gov/Archives/edgar/data/0002120882/000119312526299963/d32785d424b4.htm) · [Sandisk FY2026 results](https://www.sandisk.com/company/newsroom/press-releases/2026/2026-08-05-sandisk-reports-fiscal-fourth-quarter-2026-financial-results) · [Quantum company results compared](https://www.datacenterdynamics.com/en/news/quantum-earnings-q2-2026-d-wave-ionq-and-rigetti-publish-financial-results-alongside-newly-ipo-ed-iqm-quantum-computers/) · [EDGAR company search](https://www.sec.gov/search-filings)
 
 ## 7. Eight company stages
+**NVDA (mature) and RIVN (introduction) confirmed by the owner 2027-01-01;** six left: BA, INFQ, INTC, MU, SPCX, TSLA.
+
 Low urgency: only **INFQ and SPCX** lack a valuation headline because of this. The other six are flagged cyclical, which overrides the stage there.
 
 | Name | Engine reading | Suggested label | For | Against |
@@ -185,7 +187,7 @@ Ten items a week are shared by all kinds, so the weekly news digest is dropped (
 | Point | Recommended | Pros | Cons | Alternative |
 |---|---|---|---|---|
 | **Insider clusters.** Three Boeing directors bought within weeks; not counted, as only "opportunistic" buyers qualify | Show a separate "any 3 open-market buyers in 90 days" line, no vote yet | Nothing is missed; evidence builds up | One more line to read | Let it vote: stronger, but the research disagrees on whether outsiders can still profit |
-| **Cyclical flag** covers 10 of 19 names — **answered 2027-01-01: yes, built (D-M08-28)** | Need two sign changes, or one plus the margin range; use the latest 10 years | Drops names whose margin only rose (corrected: a one-off loss year is two sign changes and still flags) | May miss a real cyclical with a short history | Override names by hand, as you did for AMZN |
+| **Cyclical flag** covers 10 of 19 names — **answered 2027-01-01: count separate loss periods, built (D-M08-29)** | Need two loss periods, or one plus the margin range; use the latest 10 years | Drops one-off loss years and names whose margin only rose | May miss a real cyclical with a short history | Override names by hand, as you did for AMZN |
 | **`capex_demand`** can only add, never subtract | Neutral when growth-capex return reads DILUTING | Stops rewarding poor spending (MSFT today) | Early build-outs look diluting | A −1 vote: symmetric, but no source yet |
 | **`steep`** (NVDA at +68%) has no vote | Treat as accelerating (+1) | Fastest growth no longer counts as blank | Steep growth is often near its peak | 0 with a "check for a peak" label |
 | **`band_z`** follows the whole market | Add a second band relative to SPY, beside the first | Separates stock moves from market moves | Two numbers to read | Replace the first: simpler, but loses the plain price range |
