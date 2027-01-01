@@ -620,6 +620,23 @@ def test_period_charges_and_provisions_are_not_commitments():
     assert [f.amount / B for f in cm.scan_text(ok, "2026-06-27").findings] == [57.0]
 
 
+def test_a_prepaid_amount_does_not_drop_the_commitment_beside_it():
+    """NVDA 10-Q of 2026-10-25 (live check 2027-01-01, D-M05-30)."""
+    text = ("We have significantly increased our supply and capacity commitments to $390 billion "
+            "and had $8 billion of prepaid assets with certain suppliers as of October 25, 2026."
+            "\n\n(1) Included $28.5 billion and $8.4 billion of customer advances for the first "
+            "nine months of fiscal years 2027 and 2026, respectively.")  # fmt: skip
+    ts = cm.scan_text(text, "2026-10-25")
+    assert [(f.category, f.amount / B, f.as_of) for f in ts.findings] == [
+        ("supply_capacity", 390.0, "2026-10-25")]  # fmt: skip
+    assert [(a.raw, a.reason) for a in ts.set_aside] == [
+        ("$8 billion", cm.REASON_PREPAID), ("$28.5 billion", cm.REASON_PERIOD),
+        ("$8.4 billion", cm.REASON_PERIOD)]  # fmt: skip
+    for other in ("We had prepaid supply and capacity commitments of $5 billion.",
+                  "We made $5 billion of prepaid purchase commitments."):  # fmt: skip
+        assert not cm.scan_text(other, "2026-10-25").findings
+
+
 def test_nvda_from_to_sentence_reads_279_over_76_73_short_history(dbs):
     engine, corpus = dbs
     nvda(engine, corpus, q2_fixture="nvda_10q_q2_fy2027_real.txt")
