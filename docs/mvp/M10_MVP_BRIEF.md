@@ -9,7 +9,7 @@ Research signals and warnings only, not advice. Nothing here is decided until th
 - **Shared readers are built** and M10 reuses them, never a second copy (MVP_PLAN item 3): completed weeks `technicals/bars.py` (`weekly`, `monday_of`, the `spac_shell` cut-off); earnings in the window `technicals/earnings.py` (`earnings_in_window`, `accepted_clock`, foreign 6-K reports); the M01 rule readers `m01_rules.py` (rule 4 list, which M11 reads).
 - **M04 4b-lite is built** (PR #45): `gc_language` and `covenant_status` rows (warn / fail classes, D-M04-95…99). The 2026-10-13 log has GFS and SPCX at covenant warn ("breach or default waived or cured"), no fail. The brief had them in Round 3; they now join the credit-sensitive class as a default (Starting rules; strike it if you disagree).
 - **News coverage** has run since early October 2026 (M02 Part 7a), so `before_coverage` applies only to moves before then.
-- **Pre-assigned numbers** (MVP_PLAN): Part 1 `0045_m10_macro`, D-STO-35, D-UI-44 (Macro page, Overview line), DS23 (FRED macro series); Part 2 `0047_m10_policy`, D-STO-37, D-UI-46 (policy event list), next free D-M02 for the `fedreg.py` extension. Wave W8 (Part 1, with M11 Part 1) and W9 (Part 2).
+- **Pre-assigned numbers** (MVP_PLAN): Part 1 `0046_m10_macro`, D-STO-35, D-UI-44 (Macro page, Overview line), DS23 (FRED macro series); Part 2 `0048_m10_policy`, D-STO-37, D-UI-46 (policy event list), next free D-M02 for the `fedreg.py` extension. Wave W8 (Part 1, with M11 Part 1) and W9 (Part 2).
 - **FRED check from Claude's sandbox failed** (2026-10-25: the server answered, then reset every `fredgraph.csv` download). That may be specific to the sandbox. The owner runs one request from the PC before Q10.2 is final (see Q10.2). The worked example keeps the 2026-10-12 values.
 - **D32 (sitting 2)** applies: see the next section.
 
@@ -216,7 +216,7 @@ SPCX is also at covenant warn on that log, but its gate is incomplete, so it sta
 | Item | Plan |
 |---|---|
 | Code | `src/engine/macro/`: `fred.py` (keyless CSV or key per Q10.2, U7 budget, vintages; shared with M12), `regime.py`, `exposure.py`, `moves.py` (reuses `technicals/bars.py` and `technicals/earnings.py`), `step.py`; `scripts/run_macro.py` |
-| Tables | `macro_series`, `macro_reading`, `move_note`; migration `0045_m10_macro`, D-STO-35, D-UI-44, DS23 |
+| Tables | `macro_series`, `macro_reading`, `move_note`; migration `0046_m10_macro`, D-STO-35, D-UI-44, DS23 |
 | Review kinds | none |
 | UI | New Macro page (states, as-of dates, last change, composite, licence label); one M10 line per company on the Overview tab (class, warning, last move with catalysts, sentence box) |
 | Refresh | Local step after `prices_step`; FRED once a day, weekly and monthly series only when due |
@@ -229,7 +229,7 @@ SPCX is also at covenant warn on that log, but its gate is incomplete, so it sta
 | Item | Plan |
 |---|---|
 | Code | Agency/type query in `fedreg.py`; `macro/topics.py` (lexicon, verbatim quotes, stated vs mentioned); `macro/policy.py` |
-| Tables | `policy_event` (three dates, agency, type, status, topics, grade, source_ref) and `policy_link` (cik, level, quote, passage_id, owner_confirmed_at); migration `0047_m10_policy`, D-STO-37, D-UI-46, next free D-M02 for the `fedreg.py` extension |
+| Tables | `policy_event` (three dates, agency, type, status, topics, grade, source_ref) and `policy_link` (cik, level, quote, passage_id, owner_confirmed_at); migration `0048_m10_policy`, D-STO-37, D-UI-46, next free D-M02 for the `fedreg.py` extension |
 | Config | `config/macro_topics.toml` |
 | UI | Event list with link confirm/reject on the Macro page; policy rows on Overview; policy events become move catalysts |
 | Live check | `run_macro.py policy`: Federal Register from 2025-01-01, 2 agency queries, about 6–10 requests, 0 SEC, under 3 min |

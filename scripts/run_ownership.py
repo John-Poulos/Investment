@@ -361,6 +361,8 @@ def insiders_run(
             f"4/A links {c.links} ({c.links_by_code} on code); classes this year: {cl}; buy days "
             f"{len(c.buys)}, sale days {len(c.sales)} ({warn} with a warning); net flow {net}; "
             f"no-qualifying-buy rows {no_buy}")  # fmt: skip
+        for x in c.cancelled:
+            log(f"    {x}")
         for x in c.link_log:
             log(f"    4/A kept apart: {x}")
         if c.unscored:

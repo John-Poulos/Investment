@@ -13,6 +13,9 @@ Order (first that applies):
    (EV/EBIT beside); shake-out → EV ÷ normalized EBIT; decline → EV/EBIT (P/B beside).
 5. Otherwise `stage_unconfirmed`: value NULL, every timeframe info.
 
+`undistort` (D-M08-27) then moves a stage-routed P/E headline to EV/EBIT when net income
+exceeds operating income for the same 12 months; P/E stays beside. An owner override stays.
+
 A headline that is `not_meaningful` reads `not_meaningful` (the other rows still show the
 alternatives); an EV headline with EV incomplete takes P/S as the value, "EV incomplete" in
 `method` (rule 3, case 4).
@@ -20,7 +23,7 @@ alternatives); an EV headline with EV incomplete takes P/S as the value, "EV inc
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from engine.valuation.measures import EV_ROWS, LABELS, NM, Snapshot
 
@@ -106,6 +109,25 @@ def choose(
         f"{stage_text}: no headline until the owner confirms "
         "the stage (D-M04-7); every measure shown",
         basis="stage unconfirmed",
+    )
+
+
+def undistort(r: Route, s: Snapshot) -> Route:
+    """EV/EBIT as the headline when gains outside operations lift P/E (owner 4a, D-M08-27).
+
+    EV/EBIT missing → P/E stays, labelled: P/S would compare less well than the P/E it replaces."""
+    if r.measure != "val_pe_ttm" or r.basis == "owner override" or not s.nonop:
+        return r
+    ev = s.m("val_ev_ebit")
+    if ev.missing:
+        why = f"{r.why}; net income above operating income, but EV/EBIT is missing: P/E kept"
+        return replace(r, why=why, basis=f"{r.basis}, P/E distorted")
+    return replace(
+        r,
+        measure="val_ev_ebit",
+        beside="val_pe_ttm",
+        why=f"{r.why}; EV/EBIT leads because net income exceeds operating income (D-M08-27)",
+        basis=f"{r.basis}, P/E distorted",
     )
 
 

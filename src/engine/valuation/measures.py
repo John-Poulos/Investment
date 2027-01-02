@@ -16,9 +16,10 @@ own-history quarter-ends (first-filed values, D-M08-2) and the peers.
   but not there → every EV row "missing: EV incomplete (<component>)". A company that never
   tagged debt, preferred or a noncontrolling interest reads none, named (D-M04-90; D-M08-12).
   Preferred includes preferred held as temporary equity; preferred known to be outstanding
-  without a carrying value → EV incomplete (`_preferred`, D-M08-22).
+  without a carrying value takes its stated liquidation preference, else → EV incomplete
+  (`_preferred`, D-M08-22, D-M08-26).
 - Net income above operating income for the same 12 months labels the P/E "non-operating
-  earnings" (D-M08-20); the headline routing does not read the label.
+  earnings" (D-M08-20); a mature name's headline then moves to EV/EBIT (`route`, D-M08-27).
 - A denominator ≤ 0 (or EV ≤ 0) → `not_meaningful`, no value (D-SRCH-15). Missing stays
   missing, never zero (D-M04-9).
 - A recast input (latest value ≠ first-filed value) flags a series break in the detail
@@ -95,6 +96,19 @@ PREF_DIVIDENDS = Concept(
     ),
     "currency",
     "flow",
+)
+# what preferred holders are owed: used only when no carrying value is stated (D-M08-26)
+PREF_LIQ = Concept(
+    "preferred_liquidation_value",
+    _tags("PreferredStockLiquidationPreferenceValue", "TemporaryEquityLiquidationPreference"),
+    "currency",
+    "instant",
+)
+PREF_LIQ_SHARE = Concept(
+    "preferred_liquidation_per_share",
+    _tags("PreferredStockLiquidationPreference", "TemporaryEquityLiquidationPreferencePerShare"),
+    "per_share",
+    "instant",
 )
 
 
@@ -241,13 +255,43 @@ def tags_checked(concept: str) -> str:
     return ", ".join(f"{t}:{g}" for t, g in ALL_CONCEPTS[concept].tags)
 
 
+def _liquidation(
+    pts: Points, end: str, shares: AsOfPoint | None
+) -> tuple[float | None, str, list[Source]]:
+    """(value, text, sources) of the liquidation preference stated at `end` (D-M08-26).
+
+    The stated total, else the amount per share × the preferred shares outstanding at the same
+    date. Nothing positive stated → None, and the text names the newest earlier total: an older
+    amount is shown, never carried forward."""
+    total = _latest_instant(pts, PREF_LIQ, end)
+    if total is not None and float(total.value) > 0:
+        v = float(total.value)
+        return v, f"{money(v)} (liquidation preference)", [_src(total, "preferred liquidation")]
+    per = _latest_instant(pts, PREF_LIQ_SHARE, end)
+    n = float(shares.value) if shares is not None else 0.0
+    if per is not None and float(per.value) > 0 and n > 0:
+        v = float(per.value) * n
+        return (
+            v,
+            f"{money(v)} (liquidation preference {float(per.value):,.2f} a share × {n:,.0f} "
+            "preferred shares)",
+            [_src(per, "preferred liquidation per share"), _src(shares, "preferred shares")],
+        )
+    older = {e: p for e, p in pts(PREF_LIQ, "I").items() if e < end and float(p.value) > 0}
+    if older:
+        e = max(older)
+        return None, f"liquidation preference last stated {money(float(older[e].value))} at {e}", []
+    return None, "no liquidation preference stated", []
+
+
 def _preferred(pts: Points, end: str) -> tuple[float, str, str, str, list[Source]]:
     """(value, EV text, note, missing component, sources) of preferred at `end`.
 
     `PreferredStockValue` plus temporary equity (Strategy tags the first as 0 and holds its
     series in the second). Temporary equity can also be redeemable common, which the cover
     count already holds: it is added only when a preferred tag shows preferred outstanding,
-    else named. Preferred outstanding with no carrying value is unknown, not zero."""
+    else named. Preferred outstanding with no carrying value takes the liquidation preference
+    stated at `end` (D-M08-26); without one it is unknown, not zero."""
     perm = _latest_instant(pts, "preferred_value", end)
     temp = _latest_instant(pts, PREF_TEMP, end)
     shares = _latest_instant(pts, PREF_SHARES, end)
@@ -276,7 +320,12 @@ def _preferred(pts: Points, end: str) -> tuple[float, str, str, str, list[Source
             if out
             else f"dividends on preferred {money(float(div.value))} in the period to {div.end}"
         )
-        return 0.0, "", "", f"preferred ({why}, no carrying value tagged at {end})", srcs
+        liq, liq_text, liq_src = _liquidation(pts, end, shares)
+        if liq is not None:
+            note = f"preferred has no carrying value at {end}: {why}"
+            return liq, f"+ preferred {liq_text}", note, "", srcs + liq_src
+        gap = f"preferred ({why}, no carrying value tagged at {end}; {liq_text})"
+        return 0.0, "", "", gap, srcs
     note = ""
     if tv > 0:
         note = (

@@ -39,7 +39,7 @@ from engine.sec.identity import normalize_cik
 from engine.sec.results import Empty, Failed, NotFound, Ok, Probe, Result
 from engine.sec.submissions import Filing, stored_filings
 
-PARSER_VERSION = "form4-2"  # form4-2: holding lines (D-SEC-27)
+PARSER_VERSION = "form4-3"  # form4-3: a 4/A's original filing date (D-SEC-38)
 FORM4_FORMS = ("4", "4/A")
 DOC_TTL_S = 3650 * 86400  # filings are immutable
 _10B51 = re.compile(r"10b5-?1", re.IGNORECASE)
@@ -124,6 +124,7 @@ class Form4:
     transactions: tuple[Transaction, ...]
     footnotes: dict[str, str] = field(default_factory=dict)
     holdings: tuple[Holding, ...] = ()
+    original_filed: str | None = None  # a 4/A's dateOfOriginalSubmission (form4-3)
 
 
 # --- Parsing -----------------------------------------------------------------
@@ -271,6 +272,7 @@ def parse_form4(xml: bytes | str) -> Form4:
         transactions=tuple(txns),
         footnotes=footnotes,
         holdings=tuple(holdings),
+        original_filed=_text(root, "dateOfOriginalSubmission"),
     )
 
 
@@ -398,13 +400,15 @@ def store_form4(
     engine.execute(
         "INSERT INTO form4_doc (accession, issuer_cik, issuer_name, issuer_ticker, doc_type, "
         "period_of_report, filed, filename, aff_10b5_1, owners, transactions, parser_version, "
-        "parsed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (accession) DO "
-        "UPDATE SET issuer_cik = excluded.issuer_cik, issuer_name = excluded.issuer_name, "
+        "parsed_at, original_filed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (accession) DO UPDATE SET issuer_cik = excluded.issuer_cik, "
+        "issuer_name = excluded.issuer_name, "
         "issuer_ticker = excluded.issuer_ticker, doc_type = excluded.doc_type, "
         "period_of_report = excluded.period_of_report, filed = excluded.filed, "
         "filename = excluded.filename, aff_10b5_1 = excluded.aff_10b5_1, "
         "owners = excluded.owners, transactions = excluded.transactions, "
-        "parser_version = excluded.parser_version, parsed_at = excluded.parsed_at",
+        "parser_version = excluded.parser_version, parsed_at = excluded.parsed_at, "
+        "original_filed = excluded.original_filed",
         (
             filing.accession,
             form.issuer_cik,
@@ -419,6 +423,7 @@ def store_form4(
             len(form.transactions),
             PARSER_VERSION,
             iso(now),
+            form.original_filed,
         ),  # fmt: skip
     )
     return len(form.transactions)

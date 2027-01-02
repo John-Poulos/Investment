@@ -1210,8 +1210,111 @@ def test_new_row_rules_recompute_once_and_report_removed_days(dbs):
         "UPDATE refresh_state SET detail = '{\"forms\": 1}' WHERE name LIKE 'm07_pass:%'"
     )
     lines = step.run_local_part(engine, {"XSEM": XSEM}, NOW)
-    assert any("row rules m07-3" in x and "XSEM" in x for x in lines)
+    assert any("row rules m07-4" in x and "XSEM" in x for x in lines)
     assert any("day rows removed" in x and "insider_buy 2026-09-29" in x for x in lines)
     assert signals(engine, XSEM, "insider_buy") == []
     again = step.run_local_part(engine, {"XSEM": XSEM}, NOW)
     assert "recomputed after new Form 4s: none" in again[0] and len(again) == 1
+
+
+# --- D-M07-26 (owner 16k): a 4/A without trades cancels the original when the balance proves it --
+
+WRIGHT = [  # MU, director Wright: 0001354116-26-000004 as printed 2027-01-01
+    ("2026-12-21", "S", 2000, 798.96, "D", 21333, "D"),
+    ("2026-12-22", "S", 1500, 776.51, "D", 19833, "D"),
+    ("2026-12-23", "S", 1500, 769.00, "D", 18333, "D"),
+]
+ORIG, CANCEL, REFILED = (f"0000000042-26-{n}" for n in ("001004", "001006", "001007"))
+NEW_YEAR = datetime(2027, 1, 1, 12, 0, tzinfo=UTC)
+
+
+def _cancel_4a(held: int | None, original: str | None, period="2026-12-21") -> bytes:
+    """A 4/A with one holding line and no trade (the layout of 0001354116-26-000006)."""
+    line = "" if held is None else (
+        "<nonDerivativeHolding><securityTitle><value>Common Stock</value></securityTitle>"
+        f"<postTransactionAmounts><sharesOwnedFollowingTransaction><value>{held}</value>"
+        "</sharesOwnedFollowingTransaction></postTransactionAmounts><ownershipNature>"
+        "<directOrIndirectOwnership><value>D</value></directOrIndirectOwnership>"
+        "</ownershipNature></nonDerivativeHolding>")  # fmt: skip
+    xml = form4(XSEM, "0000000904", "Wright", [(period, "S", 1, 1, "D", 1, "D")], doc_type="4/A")
+    text = xml.decode()
+    a, b = text.index("<nonDerivativeTable>"), text.index("</nonDerivativeTable>")
+    text = text[:a] + "<nonDerivativeTable>" + line + text[b:]
+    if original:
+        text = text.replace(
+            "<issuer>",
+            f"<dateOfOriginalSubmission>{original}</dateOfOriginalSubmission><issuer>",
+            1,
+        )
+    return text.encode()
+
+
+def _wright(engine, amend: bytes, trades=WRIGHT) -> step.CompanyPass:
+    put(engine, form4(XSEM, "0000000904", "Wright", trades), ORIG, XSEM, "2026-12-23")
+    record_coverage(engine, XSEM, "2022-10-01", NOW)
+    step.company_pass(engine, "XSEM", XSEM, NEW_YEAR, today=date(2026, 12, 24))
+    assert len(signals(engine, XSEM, "insider_sale")) == 1  # counted until the 4/A arrives
+    put(engine, amend, CANCEL, XSEM, "2026-12-31", "4/A")
+    again = [("2026-12-29", *t[1:]) for t in trades]
+    put(engine, form4(XSEM, "0000000904", "Wright", again), REFILED, XSEM, "2026-12-31")
+    return step.company_pass(engine, "XSEM", XSEM, NEW_YEAR, today=date(2027, 1, 1), force=True)
+
+
+def test_16k_rescinded_sale_is_dropped_and_the_refiled_one_counts(dbs):
+    engine, _ = dbs
+    cp = _wright(engine, _cancel_4a(23333, "2026-12-23"))
+    [sale] = signals(engine, XSEM, "insider_sale")
+    assert sale["as_of"] == "2026-12-31" and float(sale["value"]) == pytest.approx(3_916_185)
+    assert cp.removed == ["insider_sale 2026-12-23"]
+    assert cp.net["PT"].value == pytest.approx(-3_916_185)
+    assert len(cp.cancelled) == 1 and ORIG in cp.cancelled[0] and cp.link_log == []
+    gone = engine.execute("SELECT DISTINCT accession, replaced_by FROM insider_txn WHERE "
+                          "replaced_by IS NOT NULL").fetchall()  # fmt: skip
+    assert [tuple(r) for r in gone] == [(ORIG, CANCEL)]
+    assert {r.accession for r in rows.load(engine, XSEM).rows if r.cancelled} == {ORIG}
+    lines = step.run_local_part(engine, {"XSEM": XSEM}, NEW_YEAR + timedelta(days=370))
+    assert any(f"XSEM: Form 4 {ORIG} cancelled by Form 4/A {CANCEL}" in x for x in lines)
+
+
+@pytest.mark.parametrize(
+    ("held", "original", "why"),
+    [
+        (18333, "2026-12-23", "its share balance is not the one before"),  # balance kept
+        (None, "2026-12-23", "its share balance is not the one before"),  # no balance stated
+        (23333, None, "no stated date"),
+        (23333, "2026-12-22", "0 stored form(s) match"),
+    ],
+)
+def test_16k_unproven_cancellation_stays_counted_and_is_named(dbs, held, original, why):
+    engine, _ = dbs
+    cp = _wright(engine, _cancel_4a(held, original))
+    assert len(signals(engine, XSEM, "insider_sale")) == 2
+    assert cp.cancelled == [] and len(cp.link_log) == 1
+    assert ORIG in cp.link_log[0] and why in cp.link_log[0]
+
+
+def test_16k_balances_that_do_not_add_up_prove_nothing(dbs):
+    engine, _ = dbs
+    broken = [WRIGHT[0], (*WRIGHT[1][:5], 21333, "D"), WRIGHT[2]]
+    cp = _wright(engine, _cancel_4a(23333, "2026-12-23"), broken)
+    assert cp.cancelled == [] and "own balances" in cp.link_log[0]
+    assert len(signals(engine, XSEM, "insider_sale")) == 2
+
+
+def test_16k_other_period_or_owner_is_left_alone(dbs):
+    engine, _ = dbs
+    cp = _wright(engine, _cancel_4a(23333, "2026-12-23", period="2026-11-02"))
+    assert cp.cancelled == [] and cp.link_log == []
+    other = _cancel_4a(23333, "2026-12-23").replace(b"0000000904", b"0000000905")
+    put(engine, other, CANCEL, XSEM, "2026-12-31", "4/A")
+    cp = step.company_pass(engine, "XSEM", XSEM, NEW_YEAR, today=date(2027, 1, 1), force=True)
+    assert cp.cancelled == [] and cp.link_log == []
+
+
+def test_16k_tab_says_cancelled(dbs):
+    engine, _ = dbs
+    _wright(engine, _cancel_4a(23333, "2026-12-23"))
+    issuer = rows.load(engine, XSEM)
+    verdicts = classes.compute(issuer, "2022-10-01", 2026)
+    card = next(c for c in build_cards(issuer, verdicts) if c.accession == ORIG)
+    assert card.sales == [] and all(r.cancelled for r in card.replaced)

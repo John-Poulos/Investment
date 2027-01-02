@@ -73,11 +73,16 @@ def _card_views(c: Card, market: Market) -> list[CardView]:
                   owner=c.owner_name or c.owner_cik or "—", role=c.role or "")  # fmt: skip
     cls_text, cls_reason = _class_text(c, c.owner_cik)
     notes = []
-    if c.replaced:
-        notes.append(
-            f"{len(c.replaced)} row(s) replaced by a later Form 4/A "
-            f"({', '.join(sorted({r.replaced_by or '' for r in c.replaced}))})"
-        )
+    for what, hit in (
+        ("replaced by a later Form 4/A", [r for r in c.replaced if not r.cancelled]),
+        ("cancelled by a later Form 4/A, whose share balance is the one before these trades",
+         [r for r in c.replaced if r.cancelled]),
+    ):  # fmt: skip
+        if hit:
+            notes.append(
+                f"{len(hit)} row(s) {what} "
+                f"({', '.join(sorted({r.replaced_by or '' for r in hit}))})"
+            )
     if any(r.restates for r in c.rows):
         how = ("owner, date, shares; where the shares differ, owner, date and code — the only "
                "candidate (D-M07-15) or equal counts paired in order (D-M07-24)"
@@ -207,6 +212,7 @@ def company_view(engine: sqlite3.Connection, cik: str, today: date) -> InsiderVi
             "table_kind": r.table_kind, "security_title": r.title, "shares": r.shares,
             "price": r.price, "shares_after": r.shares_after, "is_10b5_1": r.is_10b5_1,
             "accession": r.accession, "replaced_by": r.replaced_by,
+            "replaced_how": "cancelled" if r.cancelled else "replaced",
             "class": ("purchase_from_issuer" if kind == "issuer_buy"
                       else (v.cls if v else "unclassified") if kind in ("buy", "sale")
                       else "other security, not scored" if kind == "other_security"

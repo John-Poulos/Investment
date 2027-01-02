@@ -62,7 +62,7 @@ CLUSTER_DAYS = 90  # MY cluster window
 CLUSTER_MIN = 3  # † distinct opportunistic buyers
 WINDOWS = (("MY", "12 months"), ("PT", "3 months"), ("ST", "30 days"))
 NET_TEXTS = ("net_buy", "net_sell", "plan_only", "none")
-RULES = "m07-3"  # row rules: a change recomputes every company once (D-M07-22…25)
+RULES = "m07-4"  # row rules: a change recomputes every company once (D-M07-22…26)
 CONFIG = Path(__file__).resolve().parents[3] / "config" / "ownership.toml"
 BUY_FLOOR_USD = 10_000.0  # † D-M07-17: buys under this priced $ are recorded, not alerted
 # refresh_state `m07_alert:<cik>:<day>` details: an alert, or a baseline with its reason
@@ -506,6 +506,7 @@ class CompanyPass:
     links: int = 0
     links_by_code: int = 0  # 4/A links made on owner, date and code (D-M07-15)
     link_log: list[str] = field(default_factory=list)  # 4/A rows kept apart
+    cancelled: list[str] = field(default_factory=list)  # forms cancelled by a 4/A (D-M07-26)
     recomputed: bool = False
     rules_changed: bool = False  # first pass under RULES: every stored day row re-read
     removed: list[str] = field(default_factory=list)  # day rows no longer supported
@@ -702,6 +703,7 @@ def company_pass(
     try:
         linked = rows_mod.link_amendments(engine, cik)
         cp.links, cp.links_by_code, cp.link_log = linked.links, linked.by_code, linked.log
+        cp.cancelled = linked.cancelled
         engine.execute("COMMIT")
     except Exception:
         engine.execute("ROLLBACK")
@@ -835,13 +837,14 @@ def run_local_part(engine: sqlite3.Connection, comps: dict[str, str], now: datet
     lines += [f"  converted to baseline (older filing, D-M07-17): {a}" for a in op.converted]
     changed = [c.ticker for c in cs if c.rules_changed]
     if changed:
-        lines.append(f"  row rules {RULES} (D-M07-22…25): stored day rows recomputed once for "
+        lines.append(f"  row rules {RULES} (D-M07-22…26): stored day rows recomputed once for "
                      f"{', '.join(changed)}")  # fmt: skip
     lines += [f"  {c.ticker}: day rows removed (no longer supported by a stored form): "
               f"{', '.join(c.removed)}" for c in cs if c.removed]  # fmt: skip
     lines += [f"  {c.ticker}: {unscored_text(c.unscored)}" for c in cs
               if c.recomputed and c.unscored]  # fmt: skip
-    lines += [f"  {c.ticker}: {x}" for c in cs if c.recomputed for x in c.link_log]  # D-M07-15
+    lines += [f"  {c.ticker}: {x}" for c in cs if c.recomputed
+              for x in c.cancelled + c.link_log]  # D-M07-15, -26  # fmt: skip
     lines += [f"  {c.ticker}: error — {c.error}" for c in cs if c.error]
     return lines
 

@@ -231,6 +231,7 @@ def evaluate(
         override_headline=ov.headline if ov else None,
         override_reason=ov.reason if ov else "",
     )
+    r.route = route.undistort(r.route, snap)
     r.headline = route.headline(r.route, snap)
     if with_history and not snap.missing:
         r.history = history(k, as_of, p, fye=fye, mf=mf, ticker=ticker, asset_treasury=treasury)
@@ -357,7 +358,7 @@ def build_rows(r: NameResult, p: Params) -> list[OutRow]:
         bits.append(r.flag.text())
     if hl.measure in ("val_ev_nebit", "val_p_neps") and s.nep is not None:
         bits.append(s.nep.text())
-    if hl.measure == "val_pe_ttm" and s.nonop:
+    if s.nonop and "val_pe_ttm" in (hl.measure, rt.beside):
         bits.append(s.nonop)
     if s.cap is not None and getattr(s.cap, "text", ""):
         bits.append(s.cap.text)

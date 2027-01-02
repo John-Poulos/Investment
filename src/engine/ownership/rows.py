@@ -17,6 +17,10 @@
   (a corrected code). Otherwise the 4/A row stands alone and the pass logs it. The 4/A row
   keeps the original's filing day, so the day's signal is corrected in place and no second
   alert fires.
+- A 4/A that lists no trade cancels the original (D-M07-26, owner 16k) only when the share
+  balance proves it: it names the original's filing date and period, and every line it holds
+  is back at the balance before the original's trades (`find_cancellations`). Otherwise both
+  stand and the pass logs the case.
 - The same trade on two related holders' forms (a fund and its partner) is counted once and
   both filers are named (D-M07-23, audit fix AUD-26; `mark_same_trades`).
 - Purchases in an underwritten or registered offering stay `issuer_buy`
@@ -110,6 +114,7 @@ class Row:
     day: str = ""  # filing day the row counts on (a 4/A row: the original's)
     restates: str | None = None  # accession of the row this 4/A row replaced
     match: str | None = None  # how this 4/A row was matched: "shares" | "code" (D-M07-15)
+    cancelled: bool = False  # by a 4/A without trades (D-M07-26); `replaced_by` names it
     same_as: Row | None = None  # the counted row of a related holder's form (D-M07-23)
 
     @property
@@ -238,6 +243,7 @@ def load(engine: sqlite3.Connection, cik: str) -> Issuer:
             )  # fmt: skip
         )
     _attribute(out)
+    _mark_cancelled(out)
     mark_same_trades(out.rows)
     return out
 
@@ -261,6 +267,13 @@ def _attribute(issuer: Issuer) -> None:
         n, o = at[(a_acc, a_line)], at[(o_acc, o_line)]
         if o.replaced_by == a_acc:
             n.restates, n.day, n.match = o.accession, o.day, how
+
+
+def _mark_cancelled(issuer: Issuer) -> None:
+    """A row replaced by a 4/A that has no rows of its own was cancelled, not corrected."""
+    with_rows = {r.accession for r in issuer.rows}
+    for r in issuer.rows:
+        r.cancelled = r.replaced_by is not None and r.replaced_by not in with_rows
 
 
 def _same(a: float | None, b: float | None) -> bool:
@@ -365,11 +378,105 @@ def match_amendments(rows: list[tuple]) -> AmendMatch:
     return out
 
 
+def _line_key(title: str | None, di: str | None, nature: str | None) -> tuple[str, str, str]:
+    def norm(v: str | None) -> str:
+        return " ".join((v or "").split()).lower()
+
+    return norm(title), di or "", norm(nature)
+
+
+def _before_trades(lines: list[sqlite3.Row]) -> dict[tuple, float] | None:
+    """Shares held per line before the form's trades. None = the form's own "owned after"
+    figures do not follow from its trades, so nothing can be proven from them."""
+    start: dict[tuple, float] = {}
+    held: dict[tuple, float] = {}
+    for r in lines:
+        sh, after = _f(r["shares"]), _f(r["shares_after"])
+        sign = {"A": 1, "D": -1}.get(r["acquired_disposed"])
+        if r["table_kind"] != "non_derivative" or sh is None or after is None or sign is None:
+            return None
+        key = _line_key(r["security_title"], r["direct_indirect"], r["nature_of_ownership"])
+        if key not in held:
+            start[key] = held[key] = after - sign * sh
+        held[key] += sign * sh
+        if not _same(held[key], after):
+            return None
+    return start
+
+
+@dataclass
+class Cancellations:
+    found: list[tuple[str, str]] = field(default_factory=list)  # (4/A, cancelled original)
+    unproven: list[tuple[str, str, str]] = field(default_factory=list)  # (4/A, original, why)
+
+
+def find_cancellations(
+    engine: sqlite3.Connection, cik: str, replaced: set[tuple[str, int]]
+) -> Cancellations:
+    """D-M07-26: per 4/A without a trade row, the form it cancels. Candidates: earlier forms of
+    the same owner and period with trades, none of them already `replaced`."""
+    out = Cancellations()
+    docs = engine.execute(
+        "SELECT accession, doc_type, period_of_report, filed, original_filed, transactions, "
+        "owners FROM form4_doc WHERE issuer_cik = ? ORDER BY filed, accession",
+        (cik,),
+    ).fetchall()
+
+    def owners(d: sqlite3.Row) -> set[str]:
+        return {o["cik"] for o in json.loads(d["owners"]) if o.get("cik")}
+
+    done: set[str] = set()
+    for i, a in enumerate(docs):
+        if a["doc_type"] != "4/A" or a["transactions"] or not a["period_of_report"]:
+            continue
+        cands = {}
+        for o in docs[:i]:
+            if not o["transactions"] or o["accession"] in done:
+                continue
+            if not owners(a) or owners(o) != owners(a):
+                continue
+            if o["period_of_report"] != a["period_of_report"]:
+                continue
+            lines = engine.execute(
+                "SELECT * FROM insider_txn WHERE accession = ? ORDER BY line", (o["accession"],)
+            ).fetchall()
+            if not any((r["accession"], r["line"]) in replaced for r in lines):
+                cands[o["accession"]] = (o, lines)
+        if not cands:
+            continue  # nothing stored that could count twice
+        named = [acc for acc, (o, _) in cands.items() if o["filed"] == a["original_filed"]]
+        if len(named) != 1:
+            why = (f"it names an original filed {a['original_filed'] or 'on no stated date'}, "
+                   f"{len(named)} stored form(s) match")  # fmt: skip
+            out.unproven.append((a["accession"], ", ".join(cands), why))
+            continue
+        orig = named[0]
+        before = _before_trades(cands[orig][1])
+        held: dict[tuple, list[float | None]] = {}
+        for h in engine.execute(
+            "SELECT * FROM form4_holding WHERE accession = ? AND table_kind = 'non_derivative'",
+            (a["accession"],),
+        ):
+            key = _line_key(h["title"], h["direct_indirect"], h["nature"])
+            held.setdefault(key, []).append(_f(h["shares"]))
+        if before is None:
+            why = "the original's own balances do not give the shares held before its trades"
+        elif all(len(held.get(k, [])) == 1 and _same(held[k][0], v) for k, v in before.items()):
+            done.add(orig)
+            out.found.append((a["accession"], orig))
+            continue
+        else:
+            why = "its share balance is not the one before the original's trades"
+        out.unproven.append((a["accession"], orig, why))
+    return out
+
+
 @dataclass
 class LinkResult:
     links: int = 0
     by_code: int = 0  # links made by the D-M07-15 fallback
     log: list[str] = field(default_factory=list)  # 4/A rows kept apart (both count)
+    cancelled: list[str] = field(default_factory=list)  # originals cancelled (D-M07-26)
 
 
 def link_amendments(engine: sqlite3.Connection, cik: str) -> LinkResult:
@@ -401,8 +508,19 @@ def link_amendments(engine: sqlite3.Connection, cik: str) -> LinkResult:
         "UPDATE insider_txn SET replaced_by = ? WHERE accession = ? AND line = ?",
         [(a_acc, o_acc, o_line) for a_acc, _, o_acc, o_line, _ in m.links],
     )
+    gone = find_cancellations(engine, norm, {(x[2], x[3]) for x in m.links})
+    engine.executemany("UPDATE insider_txn SET replaced_by = ? WHERE accession = ?", gone.found)
     at = {(r["accession"], r["line"]): r for r in rows}
     res = LinkResult(len(m.links), sum(1 for x in m.links if x[4] == "code"))
+    res.cancelled = [
+        f"Form 4 {orig} cancelled by Form 4/A {acc}: the 4/A lists no trade and its share "
+        "balance is the one before the original's trades (D-M07-26)"
+        for acc, orig in gone.found
+    ]
+    res.log += [
+        f"Form 4/A {acc} lists no trade; {orig} still counted: {why} (D-M07-26)"
+        for acc, orig, why in gone.unproven
+    ]
     for acc, line, n in m.unmatched:
         r = at[(acc, line)]
         res.log.append(

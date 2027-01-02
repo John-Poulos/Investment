@@ -79,7 +79,7 @@
 <table class="data">
   <tr><th>Date</th><th>Owner</th><th>Role</th><th>Code</th><th class="num">Shares</th><th class="num">Price</th><th class="num">Owned after</th><th>Class</th><th>Plan</th><th>Form</th></tr>
   {% for t in txns %}
-  <tr{% if t.replaced_by %} class="muted" title="replaced by Form 4/A {{ t.replaced_by }}"{% endif %}>
+  <tr{% if t.replaced_by %} class="muted" title="{{ t.replaced_how }} by Form 4/A {{ t.replaced_by }}"{% endif %}>
     <td>{{ t.txn_date or '—' }}</td>
     <td>{{ t.owner_name or '—' }}</td>
     <td class="muted">{{ t.role or '' }}</td>
@@ -89,7 +89,7 @@
     <td class="num">{{ t.shares_after | num('shares_exact') if t.shares_after is not none else '—' }}</td>
     <td>{{ t['class'] }}</td>
     <td title="plan basis: {{ t.plan_basis }}">{{ t.plan }}</td>
-    <td><a href="{{ sec_filing_url(cik, t.accession) }}" target="_blank" rel="noopener">filing</a>{% if t.replaced_by %} <span class="muted">replaced</span>{% endif %}</td>
+    <td><a href="{{ sec_filing_url(cik, t.accession) }}" target="_blank" rel="noopener">filing</a>{% if t.replaced_by %} <span class="muted">{{ t.replaced_how }}</span>{% endif %}</td>
   </tr>
   {% endfor %}
 </table>
