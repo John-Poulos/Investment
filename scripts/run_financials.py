@@ -2689,6 +2689,7 @@ def cvd_regression(engine, log, mf=None) -> None:
         gate_state = c.gate.state if c.gate else "—"
         log(f"  {label}: {c.state} {conf} ({c.coverage_text()}) | expected: {expect}",
             f"    activation: {act}",
+            f"    {c.margin}",
             f"    Q1 {c.q1.text() if c.q1 else '—'} · Q2 {c.q2.text() if c.q2 else '—'} · "
             f"gate {gate_state} · M01 rule 3: {c.m01.rule3}",
             f"    peers (today's confirmed set, read as of {as_of}): "

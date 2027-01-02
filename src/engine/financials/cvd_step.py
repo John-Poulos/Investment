@@ -154,8 +154,10 @@ def write_signals(
         return n
 
     method = c.method()
+    ids = "D-M04-126" if c.thin else "D-M04-56, -102"
+    idle = f"no state: {c.thin}" if c.thin else "not active (NO_SLOWDOWN)"
     if c.insufficient:  # D-M04-102 as amended: the state is known to be undecidable
-        method = f"missing: {cvd.INSUFFICIENT_WHY} (D-M04-56, -102); {method}"
+        method = f"missing: {c.insufficient_why} ({ids}); {method}"
     n += signal_rows.write(
         **common,
         signal="cvd_state",
@@ -167,7 +169,7 @@ def write_signals(
         settled=not c.insufficient,
     )
     if c.insufficient:
-        missing("cvd_confidence", f"{cvd.INSUFFICIENT_WHY} ({c.coverage_text()}; D-M04-102)")
+        missing("cvd_confidence", f"{c.insufficient_why} ({c.coverage_text()}; {ids})")
     elif c.active and c.confidence is not None:
         n += signal_rows.write(
             **common,
@@ -192,10 +194,11 @@ def write_signals(
                 info=("MY", "PT", "ST"),
             )
         else:
-            missing(name, "not active (NO_SLOWDOWN)", ("MY", "PT", "ST"), settled=not c.active)
+            settled = not c.active and not c.thin
+            missing(name, idle, ("MY", "PT", "ST"), settled=settled)
     rev = c.row("revenue_vs_peers")
     if not c.active:
-        missing("deeper_than_peers", "not active (NO_SLOWDOWN)", settled=True)
+        missing("deeper_than_peers", idle, settled=not c.thin)
     elif c.deeper is None:
         missing("deeper_than_peers", f"revenue row missing: {rev.why if rev else 'no row'}")
     else:
@@ -335,7 +338,7 @@ def propose_items(engine: sqlite3.Connection, cc: CompanyCvd, now: datetime) -> 
         live,
         now,
         "recomputed: the CvD state no longer needs review (not active, fewer than 2 rows "
-        "present in Q1/Q2, or the gate fails; D-M04-102)",
+        "present in Q1/Q2, too little data, or the gate fails; D-M04-102, -126)",
     )
 
 
