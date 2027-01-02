@@ -23,7 +23,8 @@ Pure reads of stored facts and M04 rows (0 requests); nothing here writes.
   ROIC from `trends.roic_series` (D-M04-107), now vs 3 FYs earlier.
 - **Vote** (rule 4, D-M05-7, D-M02-62): positive only on BUILD_INTO_DEMAND with OCF ÷ capex
   ≥ 1 (D-M02-31) and a CvD state that is present and not STRUCTURAL_DECLINE or
-  CYCLE_PLUS_DAMAGE; otherwise neutral with the reason ("CvD unresolved" when `cvd_state`
+  CYCLE_PLUS_DAMAGE, and `growth_capex_roic` of the same year not DILUTING (D-M05-32);
+  otherwise neutral with the reason ("CvD unresolved" when `cvd_state`
   is missing or `insufficient_data`).
 
 Every † value is a labelled starting value, calibrated at tuning, not on the watchlist
@@ -51,7 +52,7 @@ GROWTH_SHARE_MIN = 0.25  # †
 ROIC_BACK = 3
 ROIC_DROP = 0.03  # 3 pp †
 DEPOSIT_JUMP = 1.0  # † a deposit balance more than doubling is marked (no text check yet)
-STALE_DAYS = 100  # a deposit balance ending this long before the newest fiscal year is stale
+STALE_DAYS = 100  # a deposit balance ending this long before the newest report is stale
 LABEL = "hypothesis, not backtested"
 DAMAGE = ("STRUCTURAL_DECLINE", "CYCLE_PLUS_DAMAGE")
 DA = Concept("d_and_a", DA_TAGS, "currency", "flow")
@@ -116,6 +117,8 @@ class Series:
     rpo: dict[str, AsOfPoint]
     deposits: dict[str, dict[str, AsOfPoint]]  # concept → end → point
     ocf: dict[str, AsOfPoint]
+    newest: str = ""  # the newest stored balance-sheet or revenue period
+    fy_ends: tuple[str, ...] = ()
 
 
 def build_series(engine: sqlite3.Connection, cik: str, as_of: str) -> Series:
@@ -139,8 +142,11 @@ def build_series(engine: sqlite3.Connection, cik: str, as_of: str) -> Series:
         for c in ("contract_liabilities_total", "contract_liabilities",
                   "contract_liabilities_noncurrent")
     }  # fmt: skip
+    ends = [*rev, *fy_points(engine, norm, "revenue", as_of, "Q"),
+            *fy_points(engine, norm, "total_assets", as_of, "I")]  # fmt: skip
     return Series(norm, rung, years, fy_points(engine, norm, "rpo", as_of, "I"), deposits,
-                  fy_points(engine, norm, "operating_cash_flow", as_of))  # fmt: skip
+                  fy_points(engine, norm, "operating_cash_flow", as_of),
+                  max(ends, default=""), tuple(rev))  # fmt: skip
 
 
 # --- Bookings lines: RPO and deposits ----------------------------------------------------------
@@ -181,7 +187,8 @@ class DepositsLine:
 
     now: Deposit | None
     prior: Deposit | None
-    stale: str | None = None  # newest deposit tag ends well before the newest fiscal year
+    stale: str | None = None  # newest deposit tag ends well before the newest report
+    annual: str | None = None  # stated once a year, older than a quarter (D-M05-33)
     # Part 2 (rule 6): the deposit sentence found in stored text; None = not read, "" = none
     wording: str | None = None
 
@@ -203,7 +210,8 @@ class DepositsLine:
         if self.now is None:
             return "deposits (contract liabilities): not tagged"
         out = (f"deposits {_m(self.now.value)} at {self.now.end} (contract liabilities, "
-               f"{self.now.how}; repayable, not revenue, never added to RPO)")  # fmt: skip
+               f"{self.now.how}; repayable, not revenue, never added to RPO)"
+               + (f"; {self.annual}" if self.annual else ""))  # fmt: skip
         if self.prior is None:
             out += "; no balance a year earlier"
         elif self.yoy is None:
@@ -226,17 +234,23 @@ class DepositsLine:
 
 def deposits_line(s: Series, end: str | None = None) -> DepositsLine:
     """At `end` (a fiscal year end) or at the latest stored balance."""
+    from engine.moneyflow.views import ANNUAL_KEEP_DAYS, reported_yearly
+
+    annual = None
     if end is None:
         ends = [e for pts in s.deposits.values() for e in pts]
         if not ends:
             return DepositsLine(None, None)
         end = max(ends)
         # live check 1 (INTC: last tagged 2021-12-25): a balance older than the newest
-        # fiscal year end by more than a quarter is not shown as the current balance
-        newest = max((y.end for y in s.years), default=None)
-        if newest and (date.fromisoformat(newest) - date.fromisoformat(end)).days > STALE_DAYS:
+        # report by more than a quarter is not shown as the current balance, unless the
+        # company states it once a year (D-M05-33, -34: RPO's rule)
+        gap = (date.fromisoformat(s.newest) - date.fromisoformat(end)).days if s.newest else 0
+        if STALE_DAYS < gap < ANNUAL_KEEP_DAYS and reported_yearly(ends, s.fy_ends):
+            annual = f"reported once a year, last at {end}"
+        elif gap > STALE_DAYS:
             return DepositsLine(None, None, stale=f"missing: last tagged {end}, before the "
-                                f"newest fiscal year ({newest})")  # fmt: skip
+                                f"newest period ({s.newest})")  # fmt: skip
     now = deposit_at(s, end)
     if now is None:
         return DepositsLine(None, None)
@@ -247,7 +261,7 @@ def deposits_line(s: Series, end: str | None = None) -> DepositsLine:
             prior = deposit_at(s, k)
             if prior is not None and prior.how == now.how:
                 break
-    return DepositsLine(now, prior)
+    return DepositsLine(now, prior, annual=annual)
 
 
 @dataclass(frozen=True)
@@ -427,8 +441,9 @@ class Vote:
 
 
 def vote(state: str | None, ocf_cover: float | None, ocf_how: str, cvd_state: str | None,
-         cvd_missing: str | None) -> Vote:  # fmt: skip
-    """Rule 4 (D-M05-7, D-M02-62): positive only when all three hold."""
+         cvd_missing: str | None, growth: GrowthRoic | None = None) -> Vote:  # fmt: skip
+    """Rule 4 (D-M05-7, D-M02-62; D-M05-32): positive only when all of it holds. `growth` is
+    `growth_capex_roic` of the scored year; missing or any state but DILUTING leaves it out."""
     if state != "BUILD_INTO_DEMAND":
         return Vote(False, f"vote: neutral — state {state or 'missing'}, not BUILD_INTO_DEMAND")
     if ocf_cover is None:
@@ -441,6 +456,9 @@ def vote(state: str | None, ocf_cover: float | None, ocf_how: str, cvd_state: st
                     "reading of D-M04-102)")  # fmt: skip
     if cvd_state in DAMAGE:
         return Vote(False, f"vote: neutral — CvD {cvd_state}")
+    if growth is not None and growth.state == "DILUTING":
+        return Vote(False, f"vote: neutral — growth_capex_roic DILUTING {growth.value:.1%} "
+                    f"({growth.label}; D-M05-32)")  # fmt: skip
     return Vote(True, f"vote: positive — BUILD_INTO_DEMAND, OCF ÷ capex {ocf_cover:.2f} "
                 f"({ocf_how}), CvD {cvd_state} (D-M05-7)")  # fmt: skip
 

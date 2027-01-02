@@ -18,7 +18,7 @@
   {% endfor %}
 </table>
 <p class="note"><b>{{ f.vote }}</b>{% for b in f.beside %} · {{ b }}{% endfor %}{% if f.guide %} · {{ f.guide }}{% endif %}</p>
-<p class="note">The capex vote (rule 4, D-M05-7) is positive only when the state is BUILD_INTO_DEMAND, OCF ÷ capex ≥ 1 (D-M02-31) and the CvD state is resolved and not STRUCTURAL_DECLINE or CYCLE_PLUS_DAMAGE; otherwise neutral, with the reason. AHEAD_OF_DEMAND is an M01 rule-4 exit warning, never blocking (D16, D-M01-7). Fabless and outsourced companies read the capex rows as info (R9); their commitments lead (below). Hover a row for its full method.</p>
+<p class="note">The capex vote (rule 4, D-M05-7) is positive only when the state is BUILD_INTO_DEMAND, OCF ÷ capex ≥ 1 (D-M02-31) and the CvD state is resolved and not STRUCTURAL_DECLINE or CYCLE_PLUS_DAMAGE, and growth capex is not DILUTING (D-M05-32); otherwise neutral, with the reason. AHEAD_OF_DEMAND is an M01 rule-4 exit warning, never blocking (D16, D-M01-7). Fabless and outsourced companies read the capex rows as info (R9); their commitments lead (below). Hover a row for its full method.</p>
 
 <h3 style="margin-top:12px">Capex ÷ {{ f.rung }}, last 8 fiscal years</h3>
 {% if f.strip %}

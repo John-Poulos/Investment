@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import statistics
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -56,6 +57,8 @@ class Rpo:
     # The tag stopped: the newest RPO ends > 100 days† before the newest stored period
     # (D-M05-29, audit fix AUD-25). The rows stay as history; no current reading is given.
     stale: str | None = None
+    # Reported once a year and older than a quarter: still current, labelled (D-M05-33)
+    annual: str | None = None
 
     @property
     def reported(self) -> bool:
@@ -90,6 +93,19 @@ class Rpo:
 
 
 RPO_STALE_DAYS = 100  # † as M05's deposits and commitments: about a quarter, plus filing slack
+ANNUAL_KEEP_DAYS = 350  # a once-a-year figure lasts until the next annual period (D-M05-33)
+
+
+def reported_yearly(ends: Iterable[str], fy_ends: Iterable[str]) -> bool:
+    """The newest of `ends` falls on a fiscal year end and no other one lies within the year
+    before it: the company states the figure in its annual report only."""
+    days = sorted(date.fromisoformat(e) for e in set(ends))
+    if not days:
+        return False
+    last = days[-1]
+    if not any(abs((last - date.fromisoformat(e)).days) <= 10 for e in fy_ends):
+        return False
+    return not any(10 < (last - d).days < ANNUAL_KEEP_DAYS for d in days[:-1])
 
 
 def _newest_period(engine: sqlite3.Connection, cik: str) -> str | None:
@@ -127,14 +143,18 @@ def rpo(engine: sqlite3.Connection, cik: str) -> Rpo:
     prior_cover = None
     if rows and rows[-1].cover is not None:
         prior_cover = _year_before([r for r in rows[:-1] if r.cover is not None], rows[-1].end)
-    stale = None
+    stale = annual = None
     newest = _newest_period(engine, cik)
     if rows and newest:
         gap = (date.fromisoformat(newest) - date.fromisoformat(rows[-1].end)).days
-        if gap > RPO_STALE_DAYS:
+        fy = [p.end for p in get_series(engine, cik, "revenue", "FY")]
+        yearly = reported_yearly([r.end for r in rows], fy)
+        if yearly and RPO_STALE_DAYS < gap < ANNUAL_KEEP_DAYS:
+            annual = f"reported once a year, last at {rows[-1].end}"
+        elif gap > RPO_STALE_DAYS:
             stale = f"RPO last tagged {rows[-1].end}, before the newest period ({newest})"
     return Rpo(tuple(rows[-8:]), statistics.median(history) if len(history) >= 3 else None,
-               prior_cover, stale)  # fmt: skip
+               prior_cover, stale, annual)  # fmt: skip
 
 
 @dataclass(frozen=True)

@@ -352,7 +352,37 @@ def test_deposits_last_tagged_years_ago_are_stale_not_current(dbs):
          filed="2021-10-15")  # fmt: skip
     line = demand.deposits_line(demand.build_series(engine, MU, AS_OF))
     assert line.now is None and line.stale.startswith("missing: last tagged 2021-09-02")
-    assert "newest fiscal year" in line.text()
+    assert "before the newest period" in line.text()
+
+
+@pytest.mark.parametrize(
+    ("end", "newest", "other", "state"),
+    [
+        ("2026-06-30", "2027-03-31", None, "annual"),  # a fiscal year end, stated once a year
+        ("2026-06-30", "2027-03-31", "2026-03-31", "stale"),  # a quarterly tag that stopped
+        ("2026-06-30", "2027-06-30", None, "stale"),  # the next annual report leaves it out
+        ("2026-06-30", "2026-09-30", None, "current"),
+        ("2026-09-30", "2027-03-31", "2026-06-30", "stale"),  # MRVL: a first-quarter figure
+    ],
+)
+def test_rpo_and_deposits_share_one_age_rule(dbs, end, newest, other, state):
+    """D-M05-33 (a yearly figure lasts until the next annual period), D-M05-34."""
+    engine, _ = dbs
+    entity(engine, MSFT, "Microsoft", "0630", "MSFT")
+    fact(engine, MSFT, "Revenues", "2025-07-01", "2026-06-30", 331 * B, filed="2026-07-29")
+    fact(engine, MSFT, "Assets", None, newest, 600 * B, filed=newest)
+    for e in (end, other):
+        if e:
+            for tag in ("RevenueRemainingPerformanceObligation", "ContractWithCustomerLiability"):
+                fact(engine, MSFT, tag, None, e, 50 * B, filed=e)
+    rebuild_series(engine, MSFT)
+    rp = mf_views.rpo(engine, MSFT)
+    dep = demand.deposits_line(demand.build_series(engine, MSFT, "2027-09-01"))
+    for x in (rp, dep):
+        assert ("stale" if x.stale else "annual" if x.annual else "current") == state
+    if state == "annual":
+        assert "reported once a year, last at 2026-06-30" in dep.text()
+        assert rp.cover_state == "short_history"  # the cover still reads
 
 
 # --- bookings_cover (views.rpo with the cover) -----------------------------------------------------
@@ -541,6 +571,18 @@ def test_vote_positive_only_when_all_three_hold():
     assert "missing" in demand.vote("BUILD_INTO_DEMAND", None, "no OCF", "NO_SLOWDOWN", None).text
 
 
+def test_vote_is_neutral_when_growth_capex_dilutes_returns():
+    """D-M05-32: MSFT FY2026 built into demand while its ROIC fell."""
+
+    def read(state, value=0.359):
+        g = demand.GrowthRoic(state, value, label="FY2026")
+        return demand.vote("BUILD_INTO_DEMAND", 1.58, "x", "NO_SLOWDOWN", None, g)
+
+    v = read("DILUTING")
+    assert not v.positive and "DILUTING 35.9% (FY2026; D-M05-32)" in v.text
+    assert read("ACCRETIVE").positive and read(None, None).positive  # missing never blocks
+
+
 def test_mu_vote_reads_cvd_and_ocf(dbs):
     engine, _ = dbs
     mu(engine)
@@ -566,7 +608,9 @@ def test_channel_file_rules_and_the_repo_file(tmp_path):
     assert f.for_company("0001045810", "NVDA").channel == "fabless"
     assert f.for_company(None, "MRVL").commitments_lead
     assert f.for_company("0001050446", "MSTR").not_applicable
-    assert f.for_company(None, "ORCL").channel == channels.UNSET
+    assert f.for_company("0001730168", "AVGO").commitments_lead  # D-M05-31
+    assert f.for_company("0001341439", "ORCL").channel == "hyperscaler"
+    assert f.for_company(None, "ZZZZ").channel == channels.UNSET
     bad = tmp_path / "c.toml"
     bad.write_text('[[company]]\nticker = "X"\nchannel = "foundry"\n', encoding="utf-8")
     with pytest.raises(channels.ChannelFileError, match="unknown channel"):

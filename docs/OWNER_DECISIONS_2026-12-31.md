@@ -3,7 +3,7 @@
 Items that need your input and are **not** being changed by the audit fixes now running. Nothing here is applied until you answer (D6).
 How to answer: item number plus option letter, e.g. "1a, 2a, 5b". "Rec" marks the recommended option. Everything here sets how the engine reads data; none of it is investment advice.
 
-**Updated 2027-01-01 (live checks):** items 1, 2, 4, 10, 16b, 16c, 16i and 16k and two points of 12 are answered; the rest are open. New: 16k and 16l. **Hold item 5 (moat verdicts)** until the moat check has been re-run on the merged `live-fixes-2` code: INTC and ORCL should change.
+**Updated 2027-01-01 (live checks):** items 1, 2, 4, 8, 10, 16b, 16c, 16d, 16i, 16k and 16l and three points of 12 are answered (8, 16d, 16l and `capex_demand` on 2027-01-02); the rest are open. New: 16k and 16l. **Hold item 5 (moat verdicts)** until the moat check has been re-run on the merged `live-fixes-2` code: INTC and ORCL should change.
 
 **Suggested order:** 1–4 first (they stop wrong or missing readings), then 5 and 6 (they unlock modules), then the rest at your pace.
 
@@ -16,7 +16,7 @@ How to answer: item number plus option letter, e.g. "1a, 2a, 5b". "Rec" marks th
 | 5 | 15 moat verdicts (hold until the re-run) | A few at a time, by source | Most research |
 | 6 | Peer sets, including Micron's | Lists below | Medium |
 | 7 | 8 company stages (NVDA, RIVN done; 6 left) | INFQ and SPCX first | Short |
-| 8 | AVGO and ORCL: channel and tier | Set channels, promote both | Yes / no |
+| 8 | AVGO and ORCL: channel and tier | **Answered: channels set (D-M05-31); promote both in the app** | Two clicks |
 | 9 | INFQ moat routing | Treat as unrated | Yes / no |
 | 10 | Deepening losses | **Answered: 10a, information only; built (D-M04-127)** | — |
 | 11 | Review queue overflow | Reserve a news slot, expire old items | Yes / no |
@@ -148,7 +148,7 @@ Low urgency: only **INFQ and SPCX** lack a valuation headline because of this. T
 *Link:* [Dickinson (2011), the method used](https://econbiz.de/Record/cash-flow-patterns-as-a-proxy-for-firm-life-cycle-dickinson-victoria/10009502151)
 
 ## 8. AVGO and ORCL (AUD-48, AUD-52)
-Neither has a spend channel, so AVGO's capex casts a positive vote it should not. As "tracked" names neither gets analyst estimates or segment data.
+**Answered 2027-01-02: channel a, tier a. Channels built (D-M05-31); the owner promotes both in the app.** Neither has a spend channel, so AVGO's capex casts a positive vote it should not. As "tracked" names neither gets analyst estimates or segment data.
 
 **Channel**
 - **a. AVGO `fabless`, ORCL `hyperscaler` (Rec).** Pros: AVGO is judged on purchase commitments, ORCL on data-centre spending. Cons: AVGO is also a large software business; much of ORCL's build is leased or paid by customers, so its capex alone understates it.
@@ -188,7 +188,7 @@ Ten items a week are shared by all kinds, so the weekly news digest is dropped (
 |---|---|---|---|---|
 | **Insider clusters.** Three Boeing directors bought within weeks; not counted, as only "opportunistic" buyers qualify | Show a separate "any 3 open-market buyers in 90 days" line, no vote yet | Nothing is missed; evidence builds up | One more line to read | Let it vote: stronger, but the research disagrees on whether outsiders can still profit |
 | **Cyclical flag** covers 10 of 19 names — **answered 2027-01-01: count separate loss periods, built (D-M08-29)** | Need two loss periods, or one plus the margin range; use the latest 10 years | Drops one-off loss years and names whose margin only rose | May miss a real cyclical with a short history | Override names by hand, as you did for AMZN |
-| **`capex_demand`** can only add, never subtract | Neutral when growth-capex return reads DILUTING | Stops rewarding poor spending (MSFT today) | Early build-outs look diluting | A −1 vote: symmetric, but no source yet |
+| **`capex_demand`** can only add, never subtract — **answered 2027-01-02: yes, built (D-M05-32)** | Neutral when growth-capex return reads DILUTING | Stops rewarding poor spending (MSFT today) | Early build-outs look diluting | A −1 vote: symmetric, but no source yet |
 | **`steep`** (NVDA at +68%) has no vote | Treat as accelerating (+1) | Fastest growth no longer counts as blank | Steep growth is often near its peak | 0 with a "check for a peak" label |
 | **`band_z`** follows the whole market | Add a second band relative to SPY, beside the first | Separates stock moves from market moves | Two numbers to read | Replace the first: simpler, but loses the plain price range |
 | **Guidance hit rate** from 1 or 2 guides — **answered 2027-01-01: yes, built (D-M04-128)** | Need 4 or more before it feeds the slowdown test | No false confidence | Missing for newer names | 8 or more: firmer, but two years of quarters |
@@ -220,7 +220,7 @@ No decision needed yet, and no free source with full history was confirmed.
 | **a. Filing due dates** move for weekends but not federal holidays | Move for both | Matches the SEC's rule; no false "overdue" for a day | None found | Leave it |
 | **b. ROIC leaves out short-term borrowings and commercial paper** (AAPL, GOOG) — **answered 2026-12-31: yes, built (D-M04-120)** | Include them, as the survival gate now does | Same debt everywhere; ROIC no longer reads high | Changes ROIC, M05 and M06 readings; answer before your moat verdicts | Leave it, with a label |
 | **c. Companies with annual revenue only** (new listings) now read "missing" in the slowdown test about 100 days after year end — **answered 2027-01-01: keep as built** | Keep as built | Old data never passes as current | Blocked for most of the year | Keep the annual reading, labelled "annual only" |
-| **d. Companies that report order backlog (RPO) once a year** now read missing between annual reports | Keep the figure for 12 months, labelled with its date | Uses the best data there is | Up to a year old | Missing after 100 days, as built |
+| **d. Companies that report order backlog (RPO) once a year** now read missing between annual reports — **answered 2027-01-02: yes, built (D-M05-33)** | Keep the figure for 12 months, labelled with its date | Uses the best data there is | Up to a year old | Missing after 100 days, as built |
 | **e. Capex guides with no stated definition** are not scored | Keep as built | No false misses (Meta FY2024 was one) | Fewer scored guides | Score on plant and equipment payments, labelled |
 | **f. Unused amounts in guidance sentences:** only ambiguous ones go to review | Keep as built | Your queue is already full | A few guides may be missed unseen | Queue all of them |
 | **g. "Keep other" answers** cannot be reopened | Allow reopening | You can correct a slip | A little work | Leave final |
@@ -228,7 +228,7 @@ No decision needed yet, and no free source with full history was confirmed.
 | **i. Preferred stock in enterprise value** — **answered 2027-01-01: yes, built (D-M08-26).** MSTR's counts at its carrying value. **Boeing, Marvell and Alphabet** have preferred outstanding but state no carrying value, so their EV measures are missing; Boeing and Marvell fall back to P/S as headline (valuation check 2027-01-01) | Use the liquidation preference when stated | Closer to what holders are owed; would bring EV back for the three where it is tagged | Needs one tag check on your data; a convertible issue deep in the money is worth more than its preference | Leave, labelled |
 | **j. Whole-company curves (M03)** may mix figures from before and after a restatement | Leave out the earlier years, as segment curves do | One basis per curve | Shorter history | Keep, with a mark |
 | **k. A Form 4 correction that lists no trades** (MU, director Wright) — **answered 2027-01-01: drop if the balance proves it; built (D-M07-26)**. Printed 2027-01-01: its footnote says the December 21–23 sales were rescinded by the broker, and its balance is back at 23,333 shares, the figure before those sales; the new form is the corrected sale of December 29 | Drop the original's trades when a 4/A with no trades names that form's filing date and period, and its share balance equals the balance before those trades. Otherwise keep both and name the case in the run report | MU reads $3.92M of selling, not $7.83M; the balance proves the reversal, no wording is guessed | A rescission without a matching balance stays counted until you see the report line | Leave both counted |
-| **l. Customer deposits** can be two quarters old and still carry a "more than doubled" mark (MRVL, May) | Judge age against the newest report, as order backlog is | One rule for both lines | A few names lose the line until they report it again | Leave, the date is shown |
+| **l. Customer deposits** can be two quarters old and still carry a "more than doubled" mark (MRVL, May) — **answered 2027-01-02: yes, built (D-M05-34)** | Judge age against the newest report, as order backlog is | One rule for both lines | A few names lose the line until they report it again | Leave, the date is shown |
 
 **Two checks on the SEC site** (the engine now treats stored filing times as UTC; that was inferred from your logs). Open each filing's index page and read "Accepted":
 - [Micron 0000723125-26-000018](https://www.sec.gov/Archives/edgar/data/723125/000072312526000018/0000723125-26-000018-index.htm): expected about 16:02.

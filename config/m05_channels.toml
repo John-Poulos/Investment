@@ -18,6 +18,12 @@ ticker = "MRVL"
 channel = "fabless"
 
 [[company]]
+ticker = "AVGO"
+cik = "0001730168"
+channel = "fabless"
+note = "also a large software business (owner, 2027-01-01, D-M05-31)"
+
+[[company]]
 ticker = "AAPL"
 cik = "0000320193"
 channel = "outsourced"
@@ -55,6 +61,12 @@ channel = "hyperscaler"
 ticker = "GOOG"
 cik = "0001652044"
 channel = "hyperscaler"
+
+[[company]]
+ticker = "ORCL"
+cik = "0001341439"
+channel = "hyperscaler"
+note = "much of the build is leased or customer-paid: capex understates it (owner, 2027-01-01, D-M05-31)"
 
 [[company]]
 ticker = "BA"
