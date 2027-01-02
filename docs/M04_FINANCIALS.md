@@ -66,7 +66,7 @@ Initial entries: MSTR `asset_treasury`, ETV `fund`, INFQ `spac_shell` for period
 Approved structure of D-M04-1, amended. A changed cell carries its D-M04-n. Units: pp = percentage points.
 
 ### Activation
-CvD runs when the latest filed quarter shows any of: TTM revenue down year over year; TTM gross margin down ≥ 3 pp†; TTM operating income down ≥ 25%† (D-M04-55); the latest quarter's revenue ≥ 10%† below a year earlier (D-M04-67). It switches off after 2 straight quarters with none of these (S6.9). Otherwise `cvd_state` = NO_SLOWDOWN (D-M04-55).
+CvD runs when the latest filed quarter shows any of: TTM revenue down year over year; TTM gross margin down ≥ 3 pp†; TTM operating income down ≥ 25%† (D-M04-55); the latest quarter's revenue ≥ 10%† below a year earlier (D-M04-67). It switches off after 2 straight quarters with none of these (S6.9). Otherwise `cvd_state` = NO_SLOWDOWN (D-M04-55), which needs 12-month revenue growth plus a comparable gross margin or operating income; without them it is `insufficient_data` (D-M04-126). The change in operating margin is shown as information, marked at ≤ −3 pp†, and never activates (D-M04-127).
 
 ### Peer statistics
 - Robust z = (company − peer median) ÷ scale. Scale: IQR ÷ 1.35 for ≥ 10 peers; MAD × 1.4826 × b_n for 5–9 peers; fewer than 5 → fixed-gap fallback, z information only. Drop any peer with |z| > 3 once and recompute (D-M04-52). Method, n and b_n stored; the gap in pp always shown (S6.2).
@@ -92,7 +92,7 @@ CvD runs when the latest filed quarter shows any of: TTM revenue down year over 
 | Capex and R&D (D-M04-54) | Total capex ÷ revenue and R&D dollars both held near own 3-year average and peers | Either cut > 20%† while peers hold | Capex ÷ revenue > 1.5×† own 3-year average while revenue falls → neutral, pointer to M05 (D-M04-64); tag switch in window → not scored (D-M04-3) | XBRL; peers on the PP&E tag only |
 | Moat (M06), challengers (R21) | Unchanged; no challenger qualified | Challenger qualified at a major customer | Not applicable until M06 (S6.11) | M06 |
 | Customer base, by owner-confirmed stickiness class (D-M04-43) | Within own historical range | Design-in: owner-confirmed loss (agreement ended, share below own 3-year minimum while revenue flat or down, replacement supplier named). Contracted: RPO below its 3-year minimum for 2† quarters (D-M04-49) | RPO ÷ revenue break alone → review only (D-M04-49); transactional weight 0; no data → missing, never intact | Instance axes, else sentences; customer-named 8-Ks only (D-M04-43); RPO |
-| Guidance record (D-M04-10) | Hit rate steady | 2† misses in the last 4 guided quarters, or a quiet removal (only in M02's freshness state "not restated", D-M02-30) | Point and "approximately" guides unscored; cost metrics miss above the high end, tax rate and other income unscored, capex only on an exact recipe (D-M04-84); only core-family removals count (D-M04-85); release-silent → "missing (DS1)"; call not stored yet or results not read yet → missing with that reason | `guidance_hit_rate` |
+| Guidance record (D-M04-10; ≥ 4† scored guides, else missing, D-M04-128) | Hit rate steady | 2† misses in the last 4 guided quarters, or a quiet removal (only in M02's freshness state "not restated", D-M02-30) | Point and "approximately" guides unscored; cost metrics miss above the high end, tax rate and other income unscored, capex only on an exact recipe (D-M04-84); only core-family removals count (D-M04-85); release-silent → "missing (DS1)"; call not stored yet or results not read yet → missing with that reason | `guidance_hit_rate` |
 | Health score (D-M04-53, -59, -65) | F-quality ≥ 4 of 5 | F-quality ≤ 2 | 3 → neutral; Piotroski F and Mohanram G shown, not voted | XBRL |
 | R12 cause (new vote, D-M04-44) | — | Owner-confirmed price, mix or competition cause | Present only when it fires (D-M04-56) | R12 episode |
 
@@ -110,6 +110,7 @@ Each row returns a side, neutral (present, no side), or missing with its reason;
 | Not active (D-M04-55) | NO_SLOWDOWN | |
 | No 2/3 majority (D-M04-56) | AMBIGUOUS → review | |
 | Active, a question with < 2 present rows (D-M04-102) | `insufficient_data`, no review; M01 blocks until the rows exist | |
+| Not active on too few inputs (D-M04-126) | `insufficient_data`, no review; M01 blocks until the data exists | |
 
 - `cvd_confidence` = the lower of the two questions' winning shares; `cvd_coverage` (present ÷ applicable rows, per question) is shown beside it (D-M04-56).
 - Regression cases: MU 2022–23 → CYCLICAL_TROUGH; INTC 2022–25 → AMBIGUOUS until the share and moat rows exist, owner's answer expected (D-M04-63); Invitae 2022–23 → survival gate fails.
@@ -177,7 +178,7 @@ Liquidity and legal facts only; runs at every stage; scope by model tag (D-M04-8
 | CYCLICAL_TROUGH, gate pass or warn | Allowed | Yes (gauge not required, D-M04-62) | — |
 | NO_SLOWDOWN, gate pass or warn | Allowed | No | — |
 | AMBIGUOUS, STUMBLE | Blocked until the owner resolves the `m04_cvd` item; the answer becomes the state (D-M04-56, -58) | No | — |
-| `insufficient_data` (active, < 2 rows in a question) | Blocked until the rows exist; no item (D-M04-102) | No | — |
+| `insufficient_data` (active, < 2 rows in a question; or too few inputs to test) | Blocked until the data exists; no item (D-M04-102, -126) | No | — |
 | CYCLE_PLUS_DAMAGE | Blocked (D-M04-58) | No | Yes (M01 rule 4; S6.14) |
 | STRUCTURAL_DECLINE | Blocked (D-M04-58) | No | Yes (M01 rule 4; S6.14) |
 | Stale (carried state) | First tranche may use it; later tranches wait (D-M04-61) | As the carried state | As the carried state |
@@ -270,7 +271,7 @@ Every row: `cik` (key; ticker for display, D-M04-74), one row per timeframe, `va
 
 | Signal | value / value_text | Meaning | MY | PT | ST |
 |---|---|---|---|---|---|
-| `cvd_state` | text: CYCLICAL_TROUGH, CYCLE_PLUS_DAMAGE, STUMBLE, STRUCTURAL_DECLINE, AMBIGUOUS, NO_SLOWDOWN, `insufficient_data` (method "missing: fewer than 2 rows present in Q1/Q2", D-M04-102) (the owner's `m04_cvd` answer when given); rows, gate, stale/overdue, non-reliance and the M01 reading in `method`; built Part 8a (as_of = the latest quarter's filing date) | CvD class | ✓ | ✓ | info |
+| `cvd_state` | text: CYCLICAL_TROUGH, CYCLE_PLUS_DAMAGE, STUMBLE, STRUCTURAL_DECLINE, AMBIGUOUS, NO_SLOWDOWN, `insufficient_data` (method "missing: fewer than 2 rows present in Q1/Q2", D-M04-102, or "missing: too little data to test for a slowdown", D-M04-126) (the owner's `m04_cvd` answer when given); rows, gate, stale/overdue, non-reliance and the M01 reading in `method`; built Part 8a (as_of = the latest quarter's filing date) | CvD class | ✓ | ✓ | info |
 | `cvd_confidence` | 0–1; missing "not active (NO_SLOWDOWN)" | Lower of the two winning shares; built Part 8a | ✓ | ✓ | info |
 | `cvd_coverage_q1`, `cvd_coverage_q2` | 0–1 | Present ÷ applicable rows (Q1 of 5, Q2 of 7); built Part 8a | info | info | info |
 | `deeper_than_peers` | text: flagged / none | Shared slump, company far below peers (z ≤ −1, or ≥ 10 pp below in the fallback); built Part 8a | ✓ | ✓ | info |
@@ -597,6 +598,10 @@ No decision in this review overrode a research recommendation. These rows cover 
 - D-M04-123 (2027-01-01, tag listing): two company aliases, lowest priority and marked. AVGO net income = `ProfitLoss` (`NetIncomeLoss` stops after FY2024; the two were equal in FY2023 and FY2024, and noncontrolling interests are 0 in FY2019 and FY2020, the last years tagged). ORCL pretax income = its extension tag (FY2026 19,554M), which is after noncontrolling interests (about 1% in FY2025), so its tax rate reads slightly high. Not a general fallback: `ProfitLoss` would overstate net income where outside owners hold a real share.
 - D-M04-124 (2027-01-01, second tag listing; facts parser **facts-5**, series rebuilt from stored facts, 0 requests): long-term debt also reads `LongTermNotesAndLoans`, current maturities also `NotesPayableCurrent`, both after every other tag. Oracle's quarterly reports use only these (2026-11-30: 124.9B + 9.9B); at 2026-05-31 they equal its annual tags (122.3B, 7.2B). Failure mode: a company whose `NotesPayableCurrent` is only small trade notes, with its real current debt untagged, reads low.
 - D-M04-125 (2027-01-01, live check moat; extends D-M04-32 to ROIC): without a cash-and-equivalents tag at a year end, ROIC uses the gate's and the quality scores' labelled fallbacks: cash including restricted cash minus tagged restricted cash, else `us-gaap:Cash`. Found live: INTC had no ROIC for FY2021–FY2024, so M06 read "short_history" where the brief expects "weak". Failure mode: untagged restricted cash is counted as cash, which reads ROIC slightly high.
+- D-M04-126 (2027-01-01, owner, 2a; amends D-M04-55): NO_SLOWDOWN needs **12-month revenue growth plus a comparable gross margin or operating income** (an operating-income base ≤ 0 is not comparable). Otherwise, with no trigger, the state is `insufficient_data`: no review item, M01 blocked. A trigger still activates on its own. Found live: INFQ read NO_SLOWDOWN from one quarter's sales growth. Failure mode: a new listing stays blocked until it has a year of comparisons.
+- D-M04-127 (2027-01-01, owner, 10a): the change in **operating margin** is shown beside the activation tests, marked at ≤ −3 pp†. Information only: it reads a loss that deepens, where a percentage of a loss has no meaning, but never activates CvD until tested on past cases. Failure modes: the 3-point line is the gross-margin rule's and has no source for operating margin; one-off charges move it; small firms swing more than that.
+- D-M04-128 (2027-01-01, owner, 12; amends D-M04-10 for CvD): the guidance row needs **≥ 4† scored guides**, else missing with its count, repeated misses and quiet removals included. `guidance_hit_rate` is still stored and shown at any count, and the `guidance_removed` exit warning (M01 rule 4) is separate and unchanged. Found live: RIVN read "intact" at 0% on one guide. Failure mode: a newer name's early misses are not counted.
+- Owner, 16c (2027-01-01): D-M04-119 is kept as built: a company with annual revenue only reads missing once its newest balance sheet is over 100 days later (foreign filers 16 months).
 
 - Build-part suggestions SB.1–SB.18 accepted (docs/m04_review/BP_brief.md); B.5, B.8 settled by D-M04-11, D-M04-2.
 

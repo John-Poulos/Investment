@@ -900,3 +900,90 @@ def test_regression_lines_print_every_row_and_the_fact_trace(dbs):
         assert want in reg, want
     trace = rf.cvd_fact_trace(engine, MU, "2016-09-01", "2016-12-31")
     assert "us-gaap:NetIncomeLoss" in "\n".join(trace)
+
+
+# --- Owner answers 2, 10 and 12 (2027-01-01): D-M04-126, -127, -128 -------------------------
+
+THIN = "0000000126"
+
+
+def thin_co(engine, **facts: tuple[int, int]) -> str:
+    """Two fiscal years (2024, 2025) of each tag."""
+    rows = {tag: [(*Y24, a), (*Y25, b)] for tag, (a, b) in facts.items()}
+    return company(engine, THIN, "THIN CO", "1231", rows)
+
+
+def test_one_revenue_figure_is_not_enough_for_no_slowdown(dbs):
+    engine, _ = dbs
+    thin_co(engine, Revenues=(100, 125))
+    c = ev(engine, THIN, "THIN", "2026-03-01")
+    assert not c.active and c.raw_state == c.state == cvd.INSUFFICIENT
+    assert "no comparable gross margin or operating income" in c.thin
+    assert c.m01.rule3.startswith("blocked") and c.insufficient_why == c.thin
+    cc = cvd_step.company_cvd(engine, "THIN", THIN, NOW, mf=MF)
+    assert cc.c.insufficient and not cc.queued  # never a review item
+    row = engine.execute(
+        "SELECT value_text, method FROM signal WHERE cik = ? AND signal = 'cvd_state' "
+        "AND timeframe = 'MY'",
+        (THIN,),
+    ).fetchone()
+    assert row["value_text"] == "insufficient_data"
+    assert row["method"].startswith("missing: too little data to test for a slowdown")
+    assert "D-M04-126" in "\n".join(cvd.grid_lines(cc.c)) + row["method"]
+
+
+@pytest.mark.parametrize(
+    ("facts", "state"),
+    [
+        ({"GrossProfit": (40, 50)}, "NO_SLOWDOWN"),
+        ({"OperatingIncomeLoss": (10, 12)}, "NO_SLOWDOWN"),
+        ({"OperatingIncomeLoss": (-10, -12)}, "insufficient_data"),  # a loss is no base
+        ({"GrossProfit": (40, 50), "OperatingIncomeLoss": (-10, -12)}, "NO_SLOWDOWN"),
+    ],
+)
+def test_revenue_growth_plus_one_margin_or_profit_figure_is_enough(dbs, facts, state):
+    engine, _ = dbs
+    thin_co(engine, Revenues=(100, 125), **facts)
+    assert ev(engine, THIN, "THIN", "2026-03-01").state == state
+
+
+def test_a_trigger_still_activates_when_the_other_inputs_are_missing(dbs):
+    engine, _ = dbs
+    thin_co(engine, Revenues=(100, 80))
+    c = ev(engine, THIN, "THIN", "2026-03-01")
+    assert c.active and not c.thin
+    assert c.triggers[0].startswith("fiscal year revenue -20.0%")
+
+
+def test_a_deepening_loss_is_marked_but_never_activates(dbs):
+    engine, _ = dbs
+    thin_co(engine, Revenues=(100, 100), GrossProfit=(40, 40), OperatingIncomeLoss=(-10, -50))
+    c = ev(engine, THIN, "THIN", "2026-03-01")
+    assert c.state == "NO_SLOWDOWN" and not c.triggers
+    assert "-10.0% → -50.0%, -40.0 pp, down 3 pp† or more" in c.margin
+    assert c.margin in c.method() and any(c.margin in x for x in cvd.grid_lines(c))
+
+
+def test_operating_margin_mark_starts_at_minus_3_points():
+    line = cvd._margin_line
+    assert "or more" in line(7, 10, 100, 100) and "or more" not in line(8, 10, 100, 100)
+    assert line(None, 10, 100, 100).endswith("missing") and line(5, 5, 100, 0).endswith("missing")
+
+
+@pytest.mark.parametrize(
+    ("n", "rate", "repeated", "reading"),
+    [(1, 0.0, "no", "missing"), (3, 33.3, "yes", "missing"), (4, 100.0, "no", "intact"),
+     (4, 50.0, "yes", "weakening")],
+)  # fmt: skip
+def test_the_hit_rate_counts_from_4_scored_guides(dbs, n, rate, repeated, reading):
+    engine, _ = dbs
+    write_signal(
+        engine, cik=THIN, ticker="THIN", module_id="M04", signal="guidance_hit_rate",
+        as_of="2026-02-10", value=rate, info=("ST",),
+        method=f"hit rate over n = {n} scored guides (x); repeated: {repeated} (y)",
+        sources=[Source("acc", "2026-02-10", "A", "revenue")],
+    )  # fmt: skip
+    row = cvd.guidance_row(engine, THIN, "2026-03-01")
+    assert row.reading == reading and row.present == (n >= cvd.MIN_GUIDES)
+    if n < 4:
+        assert f"on {n} scored guide(s), needs 4†" in row.why

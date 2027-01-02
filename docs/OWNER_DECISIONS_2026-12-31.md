@@ -3,14 +3,14 @@
 Items that need your input and are **not** being changed by the audit fixes now running. Nothing here is applied until you answer (D6).
 How to answer: item number plus option letter, e.g. "1a, 2a, 5b". "Rec" marks the recommended option. Everything here sets how the engine reads data; none of it is investment advice.
 
-**Updated 2027-01-01 (live checks):** items 1, 4, 16b, 16i and 16k are answered; the rest are open. New: 16k and 16l. **Hold item 5 (moat verdicts)** until the moat check has been re-run on the merged `live-fixes-2` code: INTC and ORCL should change.
+**Updated 2027-01-01 (live checks):** items 1, 2, 4, 10, 16b, 16c, 16i and 16k and two points of 12 are answered; the rest are open. New: 16k and 16l. **Hold item 5 (moat verdicts)** until the moat check has been re-run on the merged `live-fixes-2` code: INTC and ORCL should change.
 
 **Suggested order:** 1–4 first (they stop wrong or missing readings), then 5 and 6 (they unlock modules), then the rest at your pace.
 
 | # | Item | Recommended | Your effort |
 |---|---|---|---|
 | 1 | Second backup location | **Answered: Koofr, encrypted, weekly** | Setup and trial |
-| 2 | Slowdown test with too little data | Require a minimum | Yes / no |
+| 2 | Slowdown test with too little data | **Answered: 2a; built (D-M04-126)** | — |
 | 3 | S-curve stage rules | Fix both rules; add a captive tag | Yes / no |
 | 4 | Headline when P/E is distorted | **Answered: 4a, EV/EBIT; built (D-M08-27)** | — |
 | 5 | 15 moat verdicts (hold until the re-run) | A few at a time, by source | Most research |
@@ -18,7 +18,7 @@ How to answer: item number plus option letter, e.g. "1a, 2a, 5b". "Rec" marks th
 | 7 | 8 company stages (NVDA, RIVN done; 6 left) | INFQ and SPCX first | Short |
 | 8 | AVGO and ORCL: channel and tier | Set channels, promote both | Yes / no |
 | 9 | INFQ moat routing | Treat as unrated | Yes / no |
-| 10 | Deepening losses | Margin test, information only at first | Yes / no |
+| 10 | Deepening losses | **Answered: 10a, information only; built (D-M04-127)** | — |
 | 11 | Review queue overflow | Reserve a news slot, expire old items | Yes / no |
 | 12 | Calibration set (six points) | See the table | Yes / no each |
 | 13 | M03 leftovers | Keep the band; add a `young` override | Yes / no |
@@ -39,7 +39,7 @@ The fix in progress makes a dated copy of `engine.db` after a refresh, on the sa
 *Links:* [CISA on backups and the 3-2-1 rule](https://www.cisa.gov/back-business-data) · [SQLite: how a copied database gets corrupted](https://www.sqlite.org/howtocorrupt.html)
 
 ## 2. Slowdown test with too little data (AUD-13)
-INFQ had none of its inputs, yet read NO_SLOWDOWN and was treated as qualified.
+**Answered 2027-01-01: a. Built (D-M04-126).** INFQ had none of its inputs, yet read NO_SLOWDOWN and was treated as qualified.
 
 - **a. Need revenue growth plus either margin or operating income; otherwise `insufficient_data` (Rec).** Pros: missing data stays missing; M01 already blocks on this state. Cons: new listings stay blocked until they have a year of comparisons.
 - **b. Need any one input.** Pros: fewer blocks. Cons: one number can still clear a company.
@@ -168,7 +168,7 @@ INFQ is treated as a shell company, so it escapes the "invest only with a moat" 
 - **b. Keep "not applicable".** Pros: no work. Cons: a loss-making young company passes a gate that Microsoft does not.
 
 ## 10. Losses that get deeper (AUD-16)
-If operating income goes from −1B to −5B on flat sales, no slowdown is triggered, because a percentage of a loss has no meaning.
+**Answered 2027-01-01: a. Built (D-M04-127).** If operating income goes from −1B to −5B on flat sales, no slowdown is triggered, because a percentage of a loss has no meaning.
 
 - **a. Add an operating-margin test at −3 points, shown as information until tested on past cases (Rec).** Pros: works for losses; the 3-point line matches your gross-margin rule. Cons: the number has no source for operating margin; small firms swing more than that.
 - **b. Same, active at once.** Pros: immediate warning. Cons: likely false alarms on RIVN and INFQ.
@@ -191,7 +191,7 @@ Ten items a week are shared by all kinds, so the weekly news digest is dropped (
 | **`capex_demand`** can only add, never subtract | Neutral when growth-capex return reads DILUTING | Stops rewarding poor spending (MSFT today) | Early build-outs look diluting | A −1 vote: symmetric, but no source yet |
 | **`steep`** (NVDA at +68%) has no vote | Treat as accelerating (+1) | Fastest growth no longer counts as blank | Steep growth is often near its peak | 0 with a "check for a peak" label |
 | **`band_z`** follows the whole market | Add a second band relative to SPY, beside the first | Separates stock moves from market moves | Two numbers to read | Replace the first: simpler, but loses the plain price range |
-| **Guidance hit rate** from 1 or 2 guides | Need 4 or more before it feeds the slowdown test | No false confidence | Missing for newer names | 8 or more: firmer, but two years of quarters |
+| **Guidance hit rate** from 1 or 2 guides — **answered 2027-01-01: yes, built (D-M04-128)** | Need 4 or more before it feeds the slowdown test | No false confidence | Missing for newer names | 8 or more: firmer, but two years of quarters |
 
 *Links:* [Cohen, Malloy, Pomorski: routine and opportunistic insiders](https://www.nber.org/papers/w16454) · [Alldredge and Blank: clustered insider buying](https://ideas.repec.org/a/bla/jfnres/v42y2019i2p331-360.html) · [Alpha Architect: how fast the signal fades](https://alphaarchitect.com/insider-trading-signals/) · [McKinsey: valuing cyclical companies](https://www.mckinsey.com/capabilities/strategy-and-corporate-finance/our-insights/how-to-value-cyclical-companies)
 
@@ -219,7 +219,7 @@ No decision needed yet, and no free source with full history was confirmed.
 |---|---|---|---|---|
 | **a. Filing due dates** move for weekends but not federal holidays | Move for both | Matches the SEC's rule; no false "overdue" for a day | None found | Leave it |
 | **b. ROIC leaves out short-term borrowings and commercial paper** (AAPL, GOOG) — **answered 2026-12-31: yes, built (D-M04-120)** | Include them, as the survival gate now does | Same debt everywhere; ROIC no longer reads high | Changes ROIC, M05 and M06 readings; answer before your moat verdicts | Leave it, with a label |
-| **c. Companies with annual revenue only** (new listings) now read "missing" in the slowdown test about 100 days after year end | Keep as built | Old data never passes as current | Blocked for most of the year | Keep the annual reading, labelled "annual only" |
+| **c. Companies with annual revenue only** (new listings) now read "missing" in the slowdown test about 100 days after year end — **answered 2027-01-01: keep as built** | Keep as built | Old data never passes as current | Blocked for most of the year | Keep the annual reading, labelled "annual only" |
 | **d. Companies that report order backlog (RPO) once a year** now read missing between annual reports | Keep the figure for 12 months, labelled with its date | Uses the best data there is | Up to a year old | Missing after 100 days, as built |
 | **e. Capex guides with no stated definition** are not scored | Keep as built | No false misses (Meta FY2024 was one) | Fewer scored guides | Score on plant and equipment payments, labelled |
 | **f. Unused amounts in guidance sentences:** only ambiguous ones go to review | Keep as built | Your queue is already full | A few guides may be missed unseen | Queue all of them |

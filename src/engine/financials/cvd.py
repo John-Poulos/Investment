@@ -8,7 +8,10 @@ vs. Decline (CvD) profile"). `evaluate(engine, cik, ticker, as_of)` reads facts 
   TTM revenue down; gross margin down ≥ 3 pp†; operating income down ≥ 25%† (positive
   base); or the latest quarter's revenue ≥ 10%† below a year earlier. It switches off only
   after 2 straight quarters with none (S6.9): active = a trigger now or at the previous
-  filing (facts as known the day before the latest filing). Else NO_SLOWDOWN.
+  filing (facts as known the day before the latest filing). Else NO_SLOWDOWN, which needs
+  revenue growth on the 12 months plus a comparable gross margin or operating income;
+  without them the state is `insufficient_data` (D-M04-126). The change in operating margin
+  is shown beside it, marked at ≤ −3 pp†, and never activates (D-M04-127).
 - **Q1 — is the slump shared?** revenue growth vs peers (Part 2 robust z; fixed gap below
   5 peers; persistence 2 quarters for company-specific), industry pricing ("missing
   (DS13)"), inventory days (average inventory, write-downs added back), supply response
@@ -18,8 +21,9 @@ vs. Decline (CvD) profile"). `evaluate(engine, cik, ticker, as_of)` reads facts 
   gap to the peer median (≥ 3 comparable peers), trough vs prior trough (5 pp turning
   points, write-down adjusted, ROIC agreeing), capex intensity and R&D level (surge > 1.5×
   into falling revenue → neutral, pointer to M05), customer row (deferred, Part 7b),
-  guidance record (`guidance_hit_rate`), health vote (F-quality 0–5). Moat "not applicable
-  until M06" and the R12 vote (Part 7b; counts only when it fires) stay out of coverage.
+  guidance record (`guidance_hit_rate`, ≥ 4† scored guides, D-M04-128), health vote
+  (F-quality 0–5). Moat "not applicable until M06" and the R12 vote (Part 7b;
+  counts only when it fires) stay out of coverage.
 - **Resolution** (D-M04-56): missing rows leave the denominator; ≥ 2 present rows; one side
   holding ≥ 2/3† of present weight; confidence = the lower of the two winning shares;
   coverage = present ÷ applicable per question. An active grid with a question below 2
@@ -39,6 +43,7 @@ applicable until M06" and leave the denominator. Missing stays missing, never ze
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import statistics
 from dataclasses import dataclass, field
@@ -60,6 +65,8 @@ MODULE = "M04"
 # Starting values † (D6: tuned only at Part 8b / the High review)
 GM_DROP_PP = 3.0  # D-M04-55
 OI_DROP = 0.25  # D-M04-55
+OM_DROP_PP = 3.0  # operating margin, information only (D-M04-127)
+MIN_GUIDES = 4  # scored guides before the hit rate counts (D-M04-128)
 QUARTER_DROP = 0.10  # D-M04-67
 Z_DEEP = -1.0  # deeper_than_peers (D-M04-55)
 Z_SPECIFIC = -1.5  # company-specific, 2 quarters (D-M04-1, -55)
@@ -192,6 +199,8 @@ class CvD:
     non_reliance: str = ""
     answer: dict | None = None
     m01: M01 | None = None
+    thin: str = ""  # no trigger and too few inputs to say "no slowdown" (D-M04-126)
+    margin: str = ""  # operating-margin change, information only (D-M04-127)
     f_quality: health.Score | None = None
     f_score: health.Score | None = None
     g_score: health.Score | None = None
@@ -207,6 +216,10 @@ class CvD:
     @property
     def insufficient(self) -> bool:
         return self.raw_state == INSUFFICIENT
+
+    @property
+    def insufficient_why(self) -> str:
+        return self.thin or INSUFFICIENT_WHY
 
     @property
     def stale(self) -> bool:
@@ -236,9 +249,13 @@ class CvD:
             if self.active
             else "not active: " + "; ".join(self.tests)
         )
+        if self.margin:
+            bits.append(self.margin)
         if self.q1 and self.q2:
             bits.append(f"Q1 {self.q1.text()}; Q2 {self.q2.text()}")
-        if self.insufficient:
+        if self.thin:
+            bits.append(f"{self.thin}: no state, no review item (D-M04-126)")
+        elif self.insufficient:
             bits.append(
                 f"{INSUFFICIENT_WHY}: the grid cannot resolve, no review item (D-M04-56, -102)"
             )
@@ -305,6 +322,8 @@ class Activation:
     filed: str
     sources: list[Source]
     stale: str = ""  # the 12-month revenue is too old to read a state from (D-M04-119)
+    thin: str = ""  # too few inputs to say "no slowdown" (D-M04-126)
+    margin: str = ""  # operating-margin change, information only (D-M04-127)
 
 
 def _stale(engine, cik: str, as_of: str, ref: str) -> str:
@@ -393,6 +412,8 @@ def activation(
         trig.append(f"{oi_name} {_pct(o1 / o0 - 1)} (≤ −{OI_DROP:.0%}†)")
     else:
         tests.append(f"{oi_name} {_pct(o1 / o0 - 1)}")
+    thin = _thin(growth, g1 is not None and g0 is not None, o1 is not None and (o0 or 0) > 0)
+    margin = _margin_line(o1, o0, r1, r0)
     q = _points(engine, f.cik, "revenue", as_of, "Q")
     srcs = _src(pt, f"revenue {kind} {ref}")
     if not q:
@@ -416,7 +437,27 @@ def activation(
             srcs += _src(q[qe], f"revenue quarter {qe}")
     filed = max([pt.filed] + ([q[max(q)].filed] if q else []))
     old = _stale(engine, f.cik, as_of, ref)
-    return Activation(ref, kind, trig, tests, growth, filed, srcs, old)
+    return Activation(ref, kind, trig, tests, growth, filed, srcs, old, thin, margin)
+
+
+def _thin(growth: float | None, gm: bool, oi: bool) -> str:
+    """Why "no slowdown" cannot be said (D-M04-126): it needs 12-month revenue growth plus a
+    comparable gross margin or operating income (a base ≤ 0 is not comparable)."""
+    gone = []
+    if growth is None:
+        gone.append("no 12-month revenue growth")
+    if not gm and not oi:
+        gone.append("no comparable gross margin or operating income")
+    return f"too little data to test for a slowdown ({', '.join(gone)})" if gone else ""
+
+
+def _margin_line(o1, o0, r1, r0) -> str:
+    """Operating-margin change in pp, which also reads a loss that deepens (D-M04-127)."""
+    if o1 is None or o0 is None or not r1 or not r0 or r1 <= 0 or r0 <= 0:
+        return "operating margin (information only): missing"
+    m1, m0 = o1 / r1 * 100, o0 / r0 * 100
+    mark = f", down {OM_DROP_PP:.0f} pp† or more" if round(m1 - m0, 6) <= -OM_DROP_PP else ""
+    return f"operating margin (information only) {m0:.1f}% → {m1:.1f}%, {m1 - m0:+.1f} pp{mark}"
 
 
 # --- Q1 rows ---------------------------------------------------------------------------------
@@ -1161,6 +1202,13 @@ def guidance_row(engine, cik, as_of) -> Row:
         (cik, as_of, (_d(as_of) - timedelta(days=365)).isoformat()),
     ).fetchone()
     rate = float(r["value"])
+    n = re.search(r"n = (\d+) scored", r["method"] or "")
+    if n is None or int(n[1]) < MIN_GUIDES:
+        row.why = (
+            f"hit rate {rate:.0f}% on {n[1] if n else 'an unstated number of'} scored guide(s), "
+            f"needs {MIN_GUIDES}† (D-M04-128)"
+        )
+        return row
     row.number = rate
     row.value = f"hit rate {rate:.0f}% (as of {r['as_of']})"
     row.sources = [
@@ -1240,12 +1288,13 @@ TABLE = {
 }
 
 
-def classify(active: bool, q1: Question, q2: Question) -> tuple[str, float | None]:
+def classify(active: bool, q1: Question, q2: Question, thin: str = "") -> tuple[str, float | None]:
     """D-M04-56 as amended by D-M04-102 (live check 1): an active grid with a question below
     2 present rows cannot resolve → `insufficient_data` with no confidence (missing, never
-    0.00) and no review item; M01 blocks tranches until the rows exist."""
+    0.00) and no review item; M01 blocks tranches until the rows exist. Not active on too
+    few inputs (`thin`) is the same state, never NO_SLOWDOWN (D-M04-126)."""
     if not active:
-        return "NO_SLOWDOWN", None
+        return (INSUFFICIENT if thin else "NO_SLOWDOWN"), None
     if q1.present < MIN_PRESENT or q2.present < MIN_PRESENT:
         return INSUFFICIENT, None
     conf = round(min(q1.share, q2.share), 2)
@@ -1289,7 +1338,7 @@ def m04_rows(engine, c: CvD) -> m01_rules.M04Rows:
         rows.filing = m01_rules.Row(c.status, c.as_of, "status")
     if c.state is not None:
         if c.state == INSUFFICIENT:
-            method = f"missing: {INSUFFICIENT_WHY}"
+            method = f"missing: {c.insufficient_why}"
         elif c.answer:
             method = f"owner answer {c.state} (computed {c.raw_state})"
         else:
@@ -1339,6 +1388,8 @@ def _rule3_words(c: CvD, r3: m01_rules.Reading) -> str:
         return f"blocked: gate {gs} ({why}; D-M04-35)"
     if c.overdue:
         return "blocked: filing overdue (D-M04-58, -61)"
+    if st == INSUFFICIENT and c.thin:
+        return f"blocked: CvD insufficient data ({c.thin}; no review item; D-M04-58, -126)"
     if st == INSUFFICIENT:
         qs = ", ".join(
             f"{q.q} {q.present} of {q.applicable}"
@@ -1438,6 +1489,7 @@ def evaluate(
             f"previous filing ({before.ref}) triggered: {'; '.join(before.triggers)} — "
             "switches off after 2 straight clear quarters (S6.9)"
         ]
+    c.thin, c.margin = ("" if c.active else act.thin), act.margin
     ps = peer_facts.peer_set(engine, ticker or norm, norm)
     peer_list = [(m["name"], m["cik"]) for m in ps.sec]
     c.peers = [name for name, _ in peer_list]
@@ -1494,7 +1546,7 @@ def evaluate(
     ]
     c.rows = rows
     c.q1, c.q2 = resolve("Q1", rows), resolve("Q2", rows)
-    c.raw_state, c.confidence = classify(c.active, c.q1, c.q2)
+    c.raw_state, c.confidence = classify(c.active, c.q1, c.q2, c.thin)
     c.state = c.raw_state
     if use_answer and c.raw_state in REVIEW:
         a = stored_answer(engine, norm)
@@ -1537,7 +1589,7 @@ def grid_lines(c: CvD) -> list[str]:
     conf = f"{c.confidence:.2f}" if c.confidence is not None else "—"
     state = c.state + (f" (computed {c.raw_state}, owner answer)" if c.state != c.raw_state else "")
     if c.insufficient:
-        state += f" ({INSUFFICIENT_WHY}; no review item)"
+        state += f" ({c.insufficient_why}; no review item)"
     out = [
         f"{head}: {state} · confidence {conf} · coverage {c.coverage_text()} · "
         f"{c.ref_kind} to {c.ref_end} · gate {c.gate.state if c.gate else '—'}"
@@ -1548,6 +1600,7 @@ def grid_lines(c: CvD) -> list[str]:
         "    activation: "
         + ("; ".join(c.triggers) if c.active else "not active — " + "; ".join(c.tests))
     )
+    out.append(f"    {c.margin}")
     out += row_lines(c)
     for s in (c.f_score, c.g_score):
         if s is not None:
