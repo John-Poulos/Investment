@@ -325,6 +325,28 @@ def test_spac_shell_years_left_out_and_rd_heavy_label(dbs):
     assert any(lbl.startswith("R&D-heavy (R&D 25% of FY2025 revenue") for lbl in q.labels)
 
 
+def test_ended_shell_is_unrated_not_exempt(dbs):
+    """D-M06-17 (INFQ): every fiscal year is a shell year, but the merger has closed."""
+    engine, _ = dbs
+    synth(engine, SHORT, "DSP", [-5, -6], start=2023, sic="3570")
+    mf = models(("DSP", "spac_shell", "2026-02-13"))
+    q = q_of(engine, SHORT, "DSP", mf)
+    assert [y.excluded for y in q.years] == ["spac_shell period, not rated"] * 3
+    assert q.state == "short_history" and q.reading.n == 0 and q.value is None
+    assert q.headline() == "short_history: no rated year with a computable ROIC"
+    assert "D-M06-17" in q.method()
+    mp = step.moat_pass(engine, {"DSP": SHORT}, NOW, p=P, mf=mf)
+    r = mp.results["DSP"]
+    assert not mp.errors and mp.queued == 1 and r.proposal.verdict == "UNRATED"
+    assert r.gate.state is None and "no owner verdict yet" in r.gate.why  # blocked, not exempt
+    assert "short_history — (0/0" in step.line(r)
+    # point in time: before the close, or with an undated tag, it is still a shell
+    before = quant_mod.compute(engine, SHORT, "DSP", "2026-02-12", P, mf, peers=False)
+    assert before.state == "not_applicable"
+    undated = models(("DSP", "spac_shell", None))
+    assert q_of(engine, SHORT, "DSP", undated).state == "not_applicable"
+
+
 # --- rules 2 and 4: verdict and gate --------------------------------------------------------------
 
 
