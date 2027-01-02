@@ -580,6 +580,8 @@ def test_vote_is_neutral_when_growth_capex_dilutes_returns():
 
     v = read("DILUTING")
     assert not v.positive and "DILUTING 35.9% (FY2026; D-M05-32)" in v.text
+    v = read("NEGATIVE_ROIC", -0.011)  # D-M05-35: worse than diluting, so neutral too
+    assert not v.positive and "NEGATIVE_ROIC −1.1% (FY2026; D-M05-35)" in v.text
     assert read("ACCRETIVE").positive and read(None, None).positive  # missing never blocks
 
 

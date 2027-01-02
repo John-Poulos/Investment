@@ -23,7 +23,8 @@ Pure reads of stored facts and M04 rows (0 requests); nothing here writes.
   ROIC from `trends.roic_series` (D-M04-107), now vs 3 FYs earlier.
 - **Vote** (rule 4, D-M05-7, D-M02-62): positive only on BUILD_INTO_DEMAND with OCF ÷ capex
   ≥ 1 (D-M02-31) and a CvD state that is present and not STRUCTURAL_DECLINE or
-  CYCLE_PLUS_DAMAGE, and `growth_capex_roic` of the same year not DILUTING (D-M05-32);
+  CYCLE_PLUS_DAMAGE, and `growth_capex_roic` of the same year not DILUTING (D-M05-32) or
+  NEGATIVE_ROIC (D-M05-35);
   otherwise neutral with the reason ("CvD unresolved" when `cvd_state`
   is missing or `insufficient_data`).
 
@@ -440,10 +441,15 @@ class Vote:
     text: str
 
 
+# growth_capex_roic states that stop a positive vote → the decision behind each
+ROIC_BLOCKS = {"DILUTING": "D-M05-32", "NEGATIVE_ROIC": "D-M05-35"}
+
+
 def vote(state: str | None, ocf_cover: float | None, ocf_how: str, cvd_state: str | None,
          cvd_missing: str | None, growth: GrowthRoic | None = None) -> Vote:  # fmt: skip
-    """Rule 4 (D-M05-7, D-M02-62; D-M05-32): positive only when all of it holds. `growth` is
-    `growth_capex_roic` of the scored year; missing or any state but DILUTING leaves it out."""
+    """Rule 4 (D-M05-7, D-M02-62; D-M05-32, -35): positive only when all of it holds. `growth` is
+    `growth_capex_roic` of the scored year; missing or a state outside
+    `ROIC_BLOCKS` leaves it out."""
     if state != "BUILD_INTO_DEMAND":
         return Vote(False, f"vote: neutral — state {state or 'missing'}, not BUILD_INTO_DEMAND")
     if ocf_cover is None:
@@ -456,9 +462,10 @@ def vote(state: str | None, ocf_cover: float | None, ocf_how: str, cvd_state: st
                     "reading of D-M04-102)")  # fmt: skip
     if cvd_state in DAMAGE:
         return Vote(False, f"vote: neutral — CvD {cvd_state}")
-    if growth is not None and growth.state == "DILUTING":
-        return Vote(False, f"vote: neutral — growth_capex_roic DILUTING {growth.value:.1%} "
-                    f"({growth.label}; D-M05-32)")  # fmt: skip
+    if growth is not None and growth.state in ROIC_BLOCKS:
+        roic = f"{growth.value:.1%}".replace("-", "−")
+        return Vote(False, f"vote: neutral — growth_capex_roic {growth.state} {roic} "
+                    f"({growth.label}; {ROIC_BLOCKS[growth.state]})")  # fmt: skip
     return Vote(True, f"vote: positive — BUILD_INTO_DEMAND, OCF ÷ capex {ocf_cover:.2f} "
                 f"({ocf_how}), CvD {cvd_state} (D-M05-7)")  # fmt: skip
 

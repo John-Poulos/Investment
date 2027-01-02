@@ -3,7 +3,7 @@
 Items that need your input and are **not** being changed by the audit fixes now running. Nothing here is applied until you answer (D6).
 How to answer: item number plus option letter, e.g. "1a, 2a, 5b". "Rec" marks the recommended option. Everything here sets how the engine reads data; none of it is investment advice.
 
-**Updated 2027-01-01 (live checks):** items 1, 2, 4, 8, 10, 16b, 16c, 16d, 16i, 16k and 16l and three points of 12 are answered (8, 16d, 16l and `capex_demand` on 2027-01-02); the rest are open. New: 16k and 16l. **Hold item 5 (moat verdicts)** until the moat check has been re-run on the merged `live-fixes-2` code: INTC and ORCL should change.
+**Updated 2027-01-01 (live checks):** items 1, 2, 4, 8, 9, 10, 16b, 16c, 16d, 16i, 16k and 16l and three points of 12 are answered (8, 9, 16d, 16l and `capex_demand` on 2027-01-02); the rest are open. New: 16k and 16l. **Item 5 (moat verdicts) is open to answer:** the moat check was re-run on 2027-01-02; INTC and ORCL changed as expected.
 
 **Suggested order:** 1–4 first (they stop wrong or missing readings), then 5 and 6 (they unlock modules), then the rest at your pace.
 
@@ -13,7 +13,7 @@ How to answer: item number plus option letter, e.g. "1a, 2a, 5b". "Rec" marks th
 | 2 | Slowdown test with too little data | **Answered: 2a; built (D-M04-126)** | — |
 | 3 | S-curve stage rules | Fix both rules; add a captive tag | Yes / no |
 | 4 | Headline when P/E is distorted | **Answered: 4a, EV/EBIT; built (D-M08-27)** | — |
-| 5 | 15 moat verdicts (hold until the re-run) | A few at a time, by source | Most research |
+| 5 | 17 moat verdicts | A few at a time, by source | Most research |
 | 6 | Peer sets, including Micron's | Lists below | Medium |
 | 7 | 8 company stages (NVDA, RIVN done; 6 left) | INFQ and SPCX first | Short |
 | 8 | AVGO and ORCL: channel and tier | **Answered: channels set (D-M05-31); promote both in the app** | Two clicks |
@@ -67,7 +67,7 @@ Sales of 100, 50, 95 read "declining" in a year that grew 90%. Sales of 100, 150
 
 *Links:* [Fortune on Google, Amazon and their Anthropic gains](https://fortune.com/2026/04/30/google-amazon-ai-profits-anthropic-stake-bubble-earnings-2026/) · [Trefis on Alphabet's P/E](https://www.trefis.com/articles/626644/why-alphabet-s-cheap-p-e-may-mislead-investors/2026-11-19)
 
-## 5. The 15 moat verdicts
+## 5. The 17 moat verdicts
 Until a name has a verdict, its first multi-year entry stays blocked. The engine measures returns on capital; only you can judge how long a rival needs to catch up. Your bands: ≤ 3 years = NONE, 3–10 = NARROW, > 10 = WIDE.
 
 **How to work**
@@ -79,6 +79,7 @@ Until a name has a verdict, its first multi-year entry stays blocked. The engine
 
 | Name | Engine proposal (years with ROIC above 8%) | Question to settle |
 |---|---|---|
+| AAPL | NARROW candidate (10 of 10) | What keeps users on the iPhone, and could regulators or AI assistants loosen it? |
 | MSFT | NARROW candidate (10 of 10) | How costly is it for a business to leave Office and Azure? |
 | GOOG | NARROW candidate (10 of 10) | Do AI assistants weaken search within your band? |
 | META | NARROW candidate (10 of 10) | Does the network hold as users move between apps? |
@@ -88,14 +89,15 @@ Until a name has a verdict, its first multi-year entry stays blocked. The engine
 | MU | NARROW candidate (7 of 10) | Is a three-supplier market a moat, or a cycle? CXMT's progress? |
 | TSLA | NARROW candidate (5 of 10) | What do rivals lack that takes more than 3 years? |
 | BA | NONE (4 of 10) | Returns are weak, but how long would a new entrant need? |
-| INTC | UNRATED (5 of 6; cash gap fixed by D-M04-125, will change at the re-run) | Is x86 still protected, given AMD and Arm? |
+| INTC | NONE (weak: 6 of 10, none of the last 3) | Is x86 still protected, given AMD and Arm? |
 | GFS | UNRATED (2 of 5) | Do specialty processes and location hold customers? |
-| MRVL | UNRATED (0 of 5) | Do design wins renew, or are they re-bid each generation? |
-| ORCL | UNRATED (2 years; recent years should return at the re-run, D-M04-123) | Database switching costs against cloud competition and debt |
+| MRVL | UNRATED (0 of 6) | Do design wins renew, or are they re-bid each generation? |
+| ORCL | NARROW candidate (7 of 7; 3 of 10 years missing) | Database switching costs against cloud competition and debt |
 | RIVN | UNRATED (0 of 4) | Is there a source at all yet? |
+| INFQ | UNRATED (no rated year yet; after D-M06-17) | Is there a source at all yet? |
 | SPCX | No proposal: no data stored (no queue item yet) | Launch cost lead: how many years, and shown by what? |
 
-Counts from the moat check of 2027-01-01. AUD-11 is fixed: MSFT's median ROIC now reads 73%.
+Counts from the moat check of 2027-01-02. AUD-11 is fixed: MSFT's median ROIC now reads 73%.
 *Link:* [Morningstar: five moat sources and how ratings work](https://www.morningstar.com/business/insights/blog/equity-economic-moat-ratings). Morningstar uses 10 and 20 years, stricter than your bands.
 
 ## 6. Peer sets
@@ -162,7 +164,7 @@ Low urgency: only **INFQ and SPCX** lack a valuation headline because of this. T
 *Links:* [Broadcom FY2025 10-K](https://www.sec.gov/Archives/edgar/data/1730168/000173016825000121/avgo-20251102.htm) (check Manufacturing and the commitments note; I could not confirm the wording) · [Oracle FY2026 results](https://www.oracle.com/news/announcement/q4fy26-earnings-release-2026-06-10/)
 
 ## 9. INFQ and the moat gate (AUD-20)
-INFQ is treated as a shell company, so it escapes the "invest only with a moat" gate (R1).
+**Answered 2027-01-02: a. Built (D-M06-17).** INFQ was treated as a shell company, so it escaped the "invest only with a moat" gate (R1).
 
 - **a. Judge by the operating company; it becomes UNRATED and needs your verdict (Rec).** Pros: R1 applies to it; matches the original brief. Cons: one more verdict.
 - **b. Keep "not applicable".** Pros: no work. Cons: a loss-making young company passes a gate that Microsoft does not.
@@ -188,7 +190,7 @@ Ten items a week are shared by all kinds, so the weekly news digest is dropped (
 |---|---|---|---|---|
 | **Insider clusters.** Three Boeing directors bought within weeks; not counted, as only "opportunistic" buyers qualify | Show a separate "any 3 open-market buyers in 90 days" line, no vote yet | Nothing is missed; evidence builds up | One more line to read | Let it vote: stronger, but the research disagrees on whether outsiders can still profit |
 | **Cyclical flag** covers 10 of 19 names — **answered 2027-01-01: count separate loss periods, built (D-M08-29)** | Need two loss periods, or one plus the margin range; use the latest 10 years | Drops one-off loss years and names whose margin only rose | May miss a real cyclical with a short history | Override names by hand, as you did for AMZN |
-| **`capex_demand`** can only add, never subtract — **answered 2027-01-02: yes, built (D-M05-32)** | Neutral when growth-capex return reads DILUTING | Stops rewarding poor spending (MSFT today) | Early build-outs look diluting | A −1 vote: symmetric, but no source yet |
+| **`capex_demand`** can only add, never subtract — **answered 2027-01-02: yes, built (D-M05-32); also for a negative return (D-M05-35)** | Neutral when growth-capex return reads DILUTING | Stops rewarding poor spending (MSFT today) | Early build-outs look diluting | A −1 vote: symmetric, but no source yet |
 | **`steep`** (NVDA at +68%) has no vote | Treat as accelerating (+1) | Fastest growth no longer counts as blank | Steep growth is often near its peak | 0 with a "check for a peak" label |
 | **`band_z`** follows the whole market | Add a second band relative to SPY, beside the first | Separates stock moves from market moves | Two numbers to read | Replace the first: simpler, but loses the plain price range |
 | **Guidance hit rate** from 1 or 2 guides — **answered 2027-01-01: yes, built (D-M04-128)** | Need 4 or more before it feeds the slowdown test | No false confidence | Missing for newer names | 8 or more: firmer, but two years of quarters |

@@ -49,9 +49,9 @@ CHECKPOINTS = (
     ("NVDA", "FY2026 ROIC 149.8%; persistent expected; R&D-heavy label"),
     ("BA", "FY2025 ROIC 13.5% after 2019–24 losses → weak or through_cycle (the D32 case)"),
     ("TSLA, GFS", "FY2025 ROIC 8.1% / 8.3%: inside ±2 pp, the class can flip on the hurdle"),
-    ("SPCX, INFQ, RIVN", "short_history → UNRATED"),
+    ("SPCX, INFQ, RIVN", "short_history → UNRATED (INFQ: shell years left out, 0 rated; D-M06-17)"),
     ("MSTR, ETV", "asset_treasury / fund → not_applicable, N_A, no setup item"),
-    ("Setup batch", "15 m06_verdict items (17 covered minus ETV and MSTR)"),
+    ("Setup batch", "covered names minus ETV and MSTR: 16 items with INFQ, 17 when SPCX has data"),
 )  # fmt: skip
 
 

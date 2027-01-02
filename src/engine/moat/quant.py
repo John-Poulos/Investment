@@ -20,7 +20,10 @@ never interpolated, never zero):
 - average invested capital ≤ 0 in most of the window's years → `not_meaningful`;
 - a model tag fund, financial (incl. untagged SIC 6000–6999 via `models.route`), reit,
   asset_treasury or spac_shell on the latest period → `not_applicable`; a tag that covers
-  only earlier periods (INFQ's shell years) leaves those years out, labelled.
+  only earlier periods (INFQ's shell years) leaves those years out, labelled. A dated
+  spac_shell tag that has ended by `as_of` never exempts the company, even while its newest
+  fiscal year is still a shell year: the operating company is rated on the years left, none
+  at first → `short_history`, so UNRATED and the gate applies (owner, item 9; D-M06-17).
   `issuance_funded` is rated normally.
 
 `value` = share of window years above the hurdle (0–1). The method carries the class at
@@ -181,8 +184,10 @@ class Quant:
         if self.state == "not_applicable":
             return TAG_TEXT.get(self.tag or "", "not applicable")
         r = self.reading
-        if r is None or r.share is None:
+        if r is None:
             return self.state
+        if r.share is None:
+            return f"{self.state}: no rated year with a computable ROIC"
         return f"{self.state}: {r.above} of {r.n} years above {self.params.hurdle:.0%}†"
 
     def method(self) -> str:
@@ -296,6 +301,13 @@ def compute(
                     for e in _ends(rev)[-p.window_years :]]  # fmt: skip
     latest = skeleton[-1][1] if skeleton else None
     q.tag, q.route_how = models_mod.route(engine, mf, norm, ticker, latest)
+    if q.tag == "spac_shell":  # D-M06-17: has the shell period ended by `as_of`?
+        tag_now, how_now = models_mod.route(engine, mf, norm, ticker, as_of)
+        if tag_now != "spac_shell":
+            q.tag = tag_now
+            q.route_how = (
+                f"{how_now}; the shell period has ended, its years are left out (D-M06-17)"
+            )
     for label, end, cell in skeleton:
         g, ghow, _ = trends._gross(rev, gp, cost, end)
         gm, gwhy = _margin(g, rev, end, ghow)
