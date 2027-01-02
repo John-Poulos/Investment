@@ -116,7 +116,8 @@ def switching_evidence(engine: sqlite3.Connection, cik: str, today: date) -> tup
             r = rp.rows[-1]
             cover = f", {r.cover:.2f} years of TTM revenue" if r.cover is not None else ""
             lines.append(f"RPO {_money(r.value)} at {r.end}{cover} ({r.accession})"
-                         + (f"; not current: {rp.stale}" if rp.stale else ""))  # fmt: skip
+                         + (f"; not current: {rp.stale}" if rp.stale else "")
+                         + (f"; {rp.annual}" if rp.annual else ""))  # fmt: skip
         else:
             lines.append("RPO: not tagged (unknown, not none)")
     except Exception as e:  # noqa: BLE001 — a display read must not break the tab

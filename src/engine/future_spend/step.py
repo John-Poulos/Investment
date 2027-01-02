@@ -130,8 +130,9 @@ def name_result(
             r.rows.append(Out(sig, day, f"{how}; {ch.text()}", missing=na, info=ALL))
         return r
     tail = f"{ch.text()}; {demand.LABEL}" + (f"; M04 tag {tag}" if tag else "")
+    r.growth = demand.growth_roic(engine, norm, day)
     r.rows.append(_capex_demand(engine, r, s, today, tail))
-    r.rows.append(_growth(engine, r, norm, day, tail))
+    r.rows.append(_growth(r, day, tail))
     r.rows.append(_bookings(engine, r, s, day, tail))
     return r
 
@@ -156,7 +157,8 @@ def _capex_demand(engine, r: NameResult, s: demand.Series, today: date, tail: st
         srcs.append(Source(b.deposits.now.accession, b.deposits.now.filed, "A", "deposits"))
     m04 = m01_rules.read_m04(engine, r.cik)
     cover, cover_how = demand.ocf_cover(engine, s, y)
-    r.vote = demand.vote(d.state, cover, cover_how, m04.cvd_state, m04.cvd_missing)
+    r.vote = demand.vote(d.state, cover, cover_how, m04.cvd_state, m04.cvd_missing,
+                         r.growth if r.growth and r.growth.label == d.label else None)  # fmt: skip
     if r.channel.commitments_lead and r.vote.positive:  # live check 1: NVDA, AAPL voted
         r.vote = demand.Vote(False, f"vote: none — capex is information for {r.channel.channel} "
                              f"(R9; commitments lead, M05 Part 2); would read: "
@@ -179,9 +181,8 @@ def _capex_demand(engine, r: NameResult, s: demand.Series, today: date, tail: st
     return Out("capex_demand", as_of, method, value=val, text=d.state, sources=srcs, info=info)
 
 
-def _growth(engine, r: NameResult, cik: str, day: str, tail: str) -> Out:
-    g = demand.growth_roic(engine, cik, day)
-    r.growth = g
+def _growth(r: NameResult, day: str, tail: str) -> Out:
+    g = r.growth
     info = _info("growth_capex_roic", r.channel)
     srcs = [Source(a, f, "A", w) for a, f, w in g.sources if a]
     method = "; ".join(p for p in (g.why, tail) if p)
@@ -219,7 +220,8 @@ def _bookings(engine, r: NameResult, s: demand.Series, day: str, tail: str) -> O
                    f"{last.end}; {dep}; {cust}; {tail}", missing="no TTM revenue at the RPO date",
                    sources=srcs, info=info)  # fmt: skip
     head = (f"RPO {demand._m(last.value)} ÷ TTM revenue {demand._m(last.revenue_ttm)} at "
-            f"{last.end} = {last.cover:.2f} years")  # fmt: skip
+            f"{last.end} = {last.cover:.2f} years"
+            + (f" ({rp.annual})" if rp.annual else ""))  # fmt: skip
     p = rp.cover_prior
     if p is None:
         cmp_ = "no cover a year earlier (short_history)"
